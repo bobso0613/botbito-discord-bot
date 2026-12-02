@@ -64,7 +64,10 @@ const prepareParts = (
     if (error instanceof ExportValidationError) return error.message;
     throw error;
   }
-  const orderedTypes = reverseInstanceOrder ? [...types].reverse() : types;
+  const orderedTypes =
+    reverseInstanceOrder && types.length > 1
+      ? [types[1]!, types[0]!, ...types.slice(2)]
+      : types;
   const parts: ExportPart[] = (split ? orderedTypes : [undefined]).map(
     (type, index) => {
       const partSheet = type ? { ...sheet, instanceType: [type.name] } : sheet;

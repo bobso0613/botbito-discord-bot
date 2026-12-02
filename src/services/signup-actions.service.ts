@@ -126,16 +126,20 @@ export const getSheet = async (
   return getSignupSheet(interaction.guildId, interaction.channelId);
 };
 
+const missingSheetMessage =
+  "There is no signup sheet in this text channel. Use `/newrun` first.";
+
 /** Replies (or edits an existing deferred reply) telling the user this channel has no signup sheet yet. */
 export const replyMissing = async (
   interaction: SignupInteraction,
 ): Promise<void> => {
-  const content =
-    "There is no signup sheet in this text channel. Use `/newrun` first.";
   if (interaction.deferred || interaction.replied) {
-    await interaction.editReply(content);
+    await interaction.editReply(missingSheetMessage);
   } else {
-    await interaction.reply({ content, flags: MessageFlags.Ephemeral });
+    await interaction.reply({
+      content: missingSheetMessage,
+      flags: MessageFlags.Ephemeral,
+    });
   }
 };
 
@@ -288,7 +292,8 @@ export const update = async (
     await replyMissing(interaction);
     return null;
   }
-  if (!interaction.deferred && !interaction.replied) {
+  const acknowledgedHere = !interaction.deferred && !interaction.replied;
+  if (acknowledgedHere) {
     await interaction.deferReply();
   }
   const { sheet, error } = await mutateSignupSheet(
@@ -297,17 +302,16 @@ export const update = async (
     mutate,
   );
   if (error === "MISSING_SHEET" || !sheet) {
-    if (error && error !== "MISSING_SHEET") {
-      if (interaction.deferred || interaction.replied)
-        await interaction.editReply(error);
-      else
-        await interaction.reply({
-          content: error,
-          flags: MessageFlags.Ephemeral,
-        });
-      return null;
+    const content =
+      error && error !== "MISSING_SHEET" ? error : missingSheetMessage;
+    if (acknowledgedHere) {
+      await interaction.deleteReply().catch(() => undefined);
+      await interaction.followUp({ content, flags: MessageFlags.Ephemeral });
+    } else if (interaction.deferred || interaction.replied) {
+      await interaction.editReply(content);
+    } else {
+      await interaction.reply({ content, flags: MessageFlags.Ephemeral });
     }
-    await replyMissing(interaction);
     return null;
   }
   await publish(interaction, sheet);

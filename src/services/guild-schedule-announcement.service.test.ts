@@ -98,11 +98,11 @@ describe("signup save schedule refresh", () => {
       send,
     };
     const message = {
-      ...createMessage({ timestamp: "4102444800" }),
+      ...createMessage({ timestamp: "4102444800", authorId: "botbito-id" }),
       id: "signup-message",
       createdTimestamp: 1,
       author: {
-        id: "schedule-bot-id",
+        id: "botbito-id",
         username: "bot",
         tag: "bot",
         displayName: "bot",
@@ -117,14 +117,25 @@ describe("signup save schedule refresh", () => {
       parentId: categoryId,
       permissionsFor: () => ({ has: () => true }),
       messages: {
-        fetch: jest
-          .fn()
-          .mockResolvedValue(new Collection([[message.id, message]])),
+        fetch: jest.fn().mockResolvedValue(
+          new Collection([
+            [message.id, message],
+            [
+              "old-schedule",
+              {
+                ...createMessage({ timestamp: "4102440000", title: "Old Run" }),
+                id: "old-schedule",
+                createdTimestamp: 0,
+              },
+            ],
+          ]),
+        ),
       },
     };
     const guild = {
       id: guildId,
       name: "Guild",
+      client: { user: { id: "botbito-id" } },
       iconURL: () => null,
       members: { me: { id: "bot" } },
       channels: {
@@ -152,6 +163,7 @@ describe("signup save schedule refresh", () => {
     };
     expect(sent.embeds[0].data.description).toContain("Monday Sealed Shrine");
     expect(sent.embeds[0].data.description).toContain("<t:4102444800:F>");
+    expect(sent.embeds[0].data.description).not.toContain("Old Run");
   });
 
   it.each(["excluded-channel-id", scheduleTextChannelId])(

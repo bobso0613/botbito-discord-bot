@@ -652,9 +652,13 @@ const formatRosterUpdateMessage = (sheet: SignupSheet): string => {
       ),
     ),
   ];
-  return unresolvedNames.length
-    ? `Roster updated.\nCould not link these names to Discord accounts: ${unresolvedNames.join(", ")}. After saving, re-add these players with \`/add\` using Discord mentions to fix their signup links.`
-    : "Roster updated.";
+  if (!unresolvedNames.length) return "Roster updated.";
+  const instructions =
+    "After saving, re-add these players with `/add` using Discord mentions to fix their signup links.";
+  const detailed = `Roster updated.\nCould not link these names to Discord accounts: ${unresolvedNames.join(", ")}. ${instructions}`;
+  return detailed.length <= 2000
+    ? detailed
+    : `Roster updated.\nCould not link ${unresolvedNames.length} names to Discord accounts. ${instructions}`;
 };
 
 /**

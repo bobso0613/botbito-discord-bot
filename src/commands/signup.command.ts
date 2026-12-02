@@ -789,11 +789,13 @@ const signupCommandDefinitions: Command[] = [
         if (name === "next") s.reserves = [];
         return null;
       });
-      if (updatedSheet)
+      if (updatedSheet) {
+        await refreshGuildScheduleAfterSignupSave(i);
         await sendSignupNotice(
           i,
           `${formatInvokerName(i)} has set the run schedule to ${formatScheduleNotice(updatedSheet.timestamp)}.`,
         );
+      }
     },
   })),
   {
@@ -814,11 +816,13 @@ const signupCommandDefinitions: Command[] = [
         s.timestamp = Math.floor(Date.now() / 1000) + delta;
         return null;
       });
-      if (updatedSheet)
+      if (updatedSheet) {
+        await refreshGuildScheduleAfterSignupSave(i);
         await sendSignupNotice(
           i,
           `${formatInvokerName(i)} has set the run schedule to ${formatScheduleNotice(updatedSheet.timestamp)}.`,
         );
+      }
     },
   },
   {
@@ -911,8 +915,6 @@ const signupCommandDefinitions: Command[] = [
       }
       const which = i.options.getString("which") ?? "main";
       const where = i.options.getString("where") ?? "channel";
-      const ids = getPingRecipientIds(s, which);
-      const message = i.options.getString("message", true);
       const partyMatch = /^party-(\d+)$/.exec(which);
       const whichLabels: Record<string, string> = {
         main: "Main Roster",
@@ -920,9 +922,27 @@ const signupCommandDefinitions: Command[] = [
         tbc: "TBC",
         all: "All",
       };
-      const whichLabel = partyMatch
-        ? `Party ${Number(partyMatch[1])}`
-        : (whichLabels[which] ?? which);
+      const partyNumber = partyMatch ? Number(partyMatch[1]) : 0;
+      let whichLabel = Object.hasOwn(whichLabels, which)
+        ? whichLabels[which]
+        : undefined;
+      if (
+        partyMatch &&
+        which === `party-${partyNumber}` &&
+        partyNumber >= 1 &&
+        partyNumber <= s.partySizes.length
+      ) {
+        whichLabel = `Party ${partyNumber}`;
+      }
+      if (!whichLabel) {
+        await i.reply({
+          content: "Select a valid ping target from the suggested choices.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      const ids = getPingRecipientIds(s, which);
+      const message = i.options.getString("message", true);
       if (ids.length === 0) {
         await i.reply({
           content: `There are no ${whichLabel} users to ping.`,

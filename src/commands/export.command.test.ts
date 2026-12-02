@@ -329,6 +329,28 @@ describe("/export", () => {
     expect(calls[1]![0].message.content).not.toContain("<@bob>");
   });
 
+  it("keeps later legacy instance types in order when reversing", async () => {
+    getSignupSheet.mockResolvedValue({
+      ...buildSheet(),
+      instanceType: ["Endless Tower", "Endless Cellar", "Eternal Bastion"],
+    });
+    const interaction = createInteraction();
+    interaction.options.getBoolean.mockImplementation(
+      (name) => name === "split" || name === "reverse-instance-order",
+    );
+
+    await executeExport(interaction as never);
+
+    const calls = interaction.create.mock.calls as unknown as Array<
+      [{ name: string }]
+    >;
+    expect(calls.map(([call]) => call.name)).toEqual([
+      expect.stringContaining("(EC)"),
+      expect.stringContaining("(ET)"),
+      expect.stringContaining("(EB)"),
+    ]);
+  });
+
   it("rejects invalid first-run absent slots", async () => {
     const interaction = createInteraction();
     interaction.options.getString.mockImplementation((name: string) =>

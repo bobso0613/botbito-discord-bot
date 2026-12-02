@@ -30,6 +30,7 @@ Channel-scoped signup sheets (created with `/newrun`) provide an interactive par
   - `/note` posts a public notice after the updated embed, showing the new note on the next line; replying `remove` shows that the note was removed and displays `None`.
   - `/swaporganizer` posts a public notice mentioning the new organizer after the updated embed.
 - **Schedule Management**:
+  - Saving a signup setup and changing the time with `/sdt`, `/gonow`, `/postpone`, or `/next` refreshes configured guild schedule announcements when the channel is a tracked source.
   - `/sdt`: Set or clear (`TBD`) run date and time, then post a public notice with the Discord-formatted timestamp or `TBD`.
   - `/when`: Display the localized run time and server time.
   - `/gonow`: Set the run time to now (with optional duration offset), then post a public notice with the Discord-formatted timestamp.

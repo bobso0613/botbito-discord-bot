@@ -307,11 +307,11 @@ const getScheduleFromMessage = (
 const getNewestChannelSchedule = async (
   channel: TextChannel,
   member: GuildMember,
-  timeWindow?: GuildScheduleTimeWindow,
-  isRoleRestricted?: boolean,
-  includePast = false,
-  instanceTypes: readonly InstanceType[] = COOLDOWN_INSTANCE_TYPES,
-  signupSheet: SignupSheet | null = null,
+  timeWindow: GuildScheduleTimeWindow | undefined,
+  isRoleRestricted: boolean,
+  includePast: boolean,
+  instanceTypes: readonly InstanceType[],
+  options: { signupSheet: SignupSheet | null; clientUserId?: string },
 ): Promise<GuildSchedule | undefined> => {
   const buildPattern = (names: Array<string | null | undefined>): string => {
     const aliases = [
@@ -341,8 +341,10 @@ const getNewestChannelSchedule = async (
     if (pageMessages.length === 0) break;
 
     const scheduleMessages = pageMessages
-      .filter((message) =>
-        DISCORD_SETTINGS.guildScheduleBotIds.includes(message.author.id),
+      .filter(
+        (message) =>
+          message.author.id === options.clientUserId ||
+          DISCORD_SETTINGS.guildScheduleBotIds.includes(message.author.id),
       )
       .sort(
         (first, second) => second.createdTimestamp - first.createdTimestamp,
@@ -356,7 +358,12 @@ const getNewestChannelSchedule = async (
         timeWindow,
         isRoleRestricted,
         includePast,
-        { clearedBotIds, instanceTypes, signupSheet, memberId: member.id },
+        {
+          clearedBotIds,
+          instanceTypes,
+          signupSheet: options.signupSheet,
+          memberId: member.id,
+        },
       );
       if (schedule) return schedule;
     }
@@ -431,7 +438,10 @@ export const getActiveGuildSchedules = async (
         includePast,
         DISCORD_SETTINGS.cooldownInstanceTypesByGuild[guild.id] ??
           COOLDOWN_INSTANCE_TYPES,
-        signupSheets[channel.id] ?? null,
+        {
+          signupSheet: signupSheets[channel.id] ?? null,
+          clientUserId: guild.client?.user?.id,
+        },
       );
     }),
   );

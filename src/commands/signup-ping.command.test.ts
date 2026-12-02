@@ -122,6 +122,20 @@ describe("/ping", () => {
     jest.clearAllMocks();
   });
 
+  it.each(["@everyone", "__proto__", "party-0", "party-2", "party-01"])(
+    "rejects an invalid target %s without echoing it",
+    async (which) => {
+      getSignupSheet.mockResolvedValue(buildSheet());
+      const interaction = createInteraction(which);
+      await pingCommand.execute(interaction as never);
+      expect(interaction.reply).toHaveBeenCalledWith({
+        content: "Select a valid ping target from the suggested choices.",
+        flags: 64,
+      });
+      expect(interaction.followUp).not.toHaveBeenCalled();
+    },
+  );
+
   it("limits the message option to 500 characters", () => {
     const messageOption = pingCommand.data
       .toJSON()

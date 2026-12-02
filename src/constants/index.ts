@@ -566,7 +566,7 @@ export const COMMAND_GUIDE: ReadonlyArray<{
   {
     name: "/sdt",
     description:
-      "Set the date and time, or `TBD` to clear it, then post a public action notice",
+      "Set or clear (`TBD`) the date and time, post a public notice, and refresh configured guild schedule announcements",
     emoji: "📅",
     parameters: [
       {
