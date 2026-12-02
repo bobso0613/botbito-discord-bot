@@ -30,6 +30,13 @@ jest.unstable_mockModule("../services/signup-sheet.service.js", () => ({
   mutateSignupSheet,
 }));
 
+jest.unstable_mockModule(
+  "../services/guild-schedule-announcement.service.js",
+  () => ({
+    refreshGuildScheduleAfterSignupSave: jest.fn(),
+  }),
+);
+
 const { signupCommands, handlePingAutocomplete } =
   await import("./signup.command.js");
 

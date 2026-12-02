@@ -33,6 +33,14 @@ jest.unstable_mockModule("../services/signup-sheet.service.js", () => ({
   mutateSignupSheet,
 }));
 
+const refreshGuildScheduleAfterSignupSave = jest.fn();
+jest.unstable_mockModule(
+  "../services/guild-schedule-announcement.service.js",
+  () => ({
+    refreshGuildScheduleAfterSignupSave,
+  }),
+);
+
 const {
   signupCommands,
   handleSetInstanceTypeAutocomplete,
@@ -95,6 +103,9 @@ const addAliasCommand = signupCommands.find(
 )!;
 const nextCommand = signupCommands.find(
   (command) => command.data.name === "next",
+)!;
+const sdtCommand = signupCommands.find(
+  (command) => command.data.name === "sdt",
 )!;
 
 const buildSheet = (overrides: Partial<SignupSheet> = {}): SignupSheet => ({
@@ -575,6 +586,42 @@ describe("/next", () => {
       content:
         "**Invoker** has set the run schedule to <t:1700604800:F> (<t:1700604800:R>).",
     });
+  });
+});
+
+describe("/sdt schedule refresh", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it.each(["TBD", "10/09 20:00 GMT+8"])(
+    "refreshes announcements after saving %s",
+    async (datetime) => {
+      getSignupSheet.mockResolvedValue(buildSheet());
+      const interaction = {
+        ...createInteraction(),
+        options: { getString: jest.fn().mockReturnValue(datetime) },
+      };
+
+      await sdtCommand.execute(interaction as never);
+
+      expect(refreshGuildScheduleAfterSignupSave).toHaveBeenCalledWith(
+        interaction,
+      );
+      expect(saveSignupSheet).toHaveBeenCalled();
+    },
+  );
+
+  it("does not refresh when the date is invalid", async () => {
+    getSignupSheet.mockResolvedValue(buildSheet());
+    const interaction = {
+      ...createInteraction(),
+      options: { getString: jest.fn().mockReturnValue("invalid") },
+    };
+
+    await sdtCommand.execute(interaction as never);
+
+    expect(refreshGuildScheduleAfterSignupSave).not.toHaveBeenCalled();
   });
 });
 
@@ -1983,6 +2030,9 @@ describe("/change roster and roster editing buttons", () => {
         embeds: expect.any(Array),
         components: expect.any(Array),
       }),
+    );
+    expect(refreshGuildScheduleAfterSignupSave).toHaveBeenCalledWith(
+      saveButtonInteraction,
     );
   });
 

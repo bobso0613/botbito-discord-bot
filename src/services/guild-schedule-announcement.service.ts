@@ -2,6 +2,8 @@ import {
   ChannelType,
   type Guild,
   type Client,
+  type ButtonInteraction,
+  type ChatInputCommandInteraction,
   type Message,
   type TextChannel,
 } from "discord.js";
@@ -168,7 +170,8 @@ const deleteChannelMessages = async (channel: TextChannel): Promise<void> => {
 export type GuildScheduleRefreshTrigger =
   | { type: "timestamp-change"; from: string | null; to: string | null }
   | { type: "title-change"; from: string; to: string }
-  | { type: "channel-rename"; previousChannelName: string };
+  | { type: "channel-rename"; previousChannelName: string }
+  | { type: "signup-save" };
 
 /** Builds the log message emitted when an automatic schedule refresh starts. */
 export const buildGuildScheduleRefreshLogMessage = (
@@ -501,6 +504,36 @@ const enqueueGuildScheduleRefresh = async (
       pendingGuildScheduleRefreshes.delete(guildId);
     }
   }
+};
+
+export const refreshGuildScheduleAfterSignupSave = async (
+  interaction: ButtonInteraction | ChatInputCommandInteraction,
+): Promise<void> => {
+  const guildId = interaction.guildId;
+  if (!guildId || !interaction.channelId) return;
+  const source = DISCORD_SETTINGS.guildScheduleSourceByGuild[guildId];
+  if (
+    !source?.scheduleTextChannelIds.length ||
+    source.scheduleTextChannelIds.includes(interaction.channelId) ||
+    isExcludedScheduleChannel(source, interaction.channelId)
+  )
+    return;
+
+  await enqueueGuildScheduleRefresh(guildId, async () => {
+    try {
+      const message = await interaction.fetchReply();
+      if (
+        !message.channel.isTextBased() ||
+        !("parentId" in message.channel) ||
+        (source.categoryIds.length > 0 &&
+          !source.categoryIds.includes(message.channel.parentId ?? ""))
+      )
+        return;
+      await refreshGuildScheduleAnnouncement(message, { type: "signup-save" });
+    } catch (error) {
+      logger.error("Failed to refresh guild schedule announcement:", error);
+    }
+  });
 };
 
 /**

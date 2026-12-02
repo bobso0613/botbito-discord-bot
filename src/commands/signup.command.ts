@@ -13,6 +13,7 @@ import {
   SIGNUP_GUILD_IDS,
 } from "../config/discord-settings.js";
 import { COOLDOWN_INSTANCE_TYPES } from "../constants/cooldowns.js";
+import { refreshGuildScheduleAfterSignupSave } from "../services/guild-schedule-announcement.service.js";
 import {
   MAX_DISCORD_MESSAGE_LENGTH,
   INSTANCE_TYPE_NONE_VALUE,
@@ -845,11 +846,13 @@ const signupCommandDefinitions: Command[] = [
         s.scheduleTimezone = schedule.scheduleTimezone;
         return null;
       });
-      if (updatedSheet)
+      if (updatedSheet) {
+        await refreshGuildScheduleAfterSignupSave(i);
         await sendSignupNotice(
           i,
           `${formatInvokerName(i)} has set the run schedule to ${formatScheduleNotice(updatedSheet.timestamp)}.`,
         );
+      }
     },
   },
   ...["last", "s", "show"].map((name) => ({

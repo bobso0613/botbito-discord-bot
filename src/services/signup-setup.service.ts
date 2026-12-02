@@ -37,6 +37,7 @@ import {
 } from "../constants/signup.js";
 import { COOLDOWN_INSTANCE_TYPES } from "../constants/cooldowns.js";
 import { DISCORD_SETTINGS } from "../config/discord-settings.js";
+import { refreshGuildScheduleAfterSignupSave } from "./guild-schedule-announcement.service.js";
 import {
   addConfirmationKey,
   executeAdd,
@@ -638,6 +639,7 @@ export const handleSignupNoRosterChangesButton = async (
   }
   await saveSignupSheet(sheet);
   await publish(interaction, sheet);
+  await refreshGuildScheduleAfterSignupSave(interaction);
 };
 
 const formatRosterUpdateMessage = (sheet: SignupSheet): string => {
