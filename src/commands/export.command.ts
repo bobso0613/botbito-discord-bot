@@ -30,10 +30,12 @@ const prepareParts = (
   interaction: ChatInputCommandInteraction,
   sheet: SignupSheet,
 ): { parts: ExportPart[]; split: boolean } | string => {
-  const vendor = interaction.options.getString("vendor")?.trim();
-  if (!vendor) return "Enter the vendor name, or `none`.";
+  const firstVendor = interaction.options
+    .getString("first-vendor-name")
+    ?.trim();
+  if (!firstVendor) return "Enter the first vendor name, or `none`.";
   const secondVendor =
-    interaction.options.getString("second-vendor-name")?.trim() || vendor;
+    interaction.options.getString("second-vendor-name")?.trim() || firstVendor;
   const filled = sheet.slots.filter((slot) => slot.signupUserId && !slot.isTbc);
   if (!filled.length) {
     return "There are no filled, non-TBC signup slots to export.";
@@ -41,6 +43,9 @@ const prepareParts = (
   const types = getExportInstanceTypes(sheet);
   const split =
     Boolean(interaction.options.getBoolean("split")) && types.length > 1;
+  const reverseInstanceOrder = Boolean(
+    interaction.options.getBoolean("reverse-instance-order"),
+  );
   let absentByRun: Set<number>[];
   try {
     absentByRun = [
@@ -59,7 +64,8 @@ const prepareParts = (
     if (error instanceof ExportValidationError) return error.message;
     throw error;
   }
-  const parts: ExportPart[] = (split ? types : [undefined]).map(
+  const orderedTypes = reverseInstanceOrder ? [...types].reverse() : types;
+  const parts: ExportPart[] = (split ? orderedTypes : [undefined]).map(
     (type, index) => {
       const partSheet = type ? { ...sheet, instanceType: [type.name] } : sheet;
       const excluded = split
@@ -69,7 +75,7 @@ const prepareParts = (
         (slot) => !excluded.some((absent) => absent.has(slot.number)),
       );
       const identifier = buildExportIdentifier(sheet, type?.name);
-      const partVendor = split && index > 0 ? secondVendor : vendor;
+      const partVendor = split && index > 0 ? secondVendor : firstVendor;
       return {
         runKey: getExportRunKey(sheet, type?.name),
         identifier,
@@ -184,8 +190,8 @@ export const exportCommand: Command = {
     )
     .addStringOption((option) =>
       option
-        .setName("vendor")
-        .setDescription("Vendor name(s), or none")
+        .setName("first-vendor-name")
+        .setDescription("Vendor name for the first split run, or none")
         .setMaxLength(100)
         .setRequired(true),
     )
@@ -194,11 +200,16 @@ export const exportCommand: Command = {
         .setName("split")
         .setDescription("Create one post per instance type"),
     )
+    .addBooleanOption((option) =>
+      option
+        .setName("reverse-instance-order")
+        .setDescription("Export the second listed instance type first"),
+    )
     .addStringOption((option) =>
       option
         .setName("second-vendor-name")
         .setDescription(
-          "Vendor name(s) for the second split run; defaults to vendor",
+          "Vendor name for the second split run; defaults to the first vendor",
         )
         .setMaxLength(100),
     )

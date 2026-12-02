@@ -633,8 +633,8 @@ export const COMMAND_GUIDE: ReadonlyArray<{
     emoji: "📤",
     parameters: [
       {
-        name: "vendor",
-        description: "Vendor name(s), or none",
+        name: "first-vendor-name",
+        description: "Vendor for the first split post, or none",
         required: true,
       },
       {
@@ -644,20 +644,27 @@ export const COMMAND_GUIDE: ReadonlyArray<{
         required: false,
       },
       {
+        name: "reverse-instance-order",
+        description:
+          "Export the second listed instance type first; first/second vendor and absent-slot options follow this order",
+        required: false,
+      },
+      {
         name: "second-vendor-name",
-        description: "Vendor for the second split post; defaults to vendor",
+        description:
+          "Vendor for the second split post; defaults to first vendor",
         required: false,
       },
       {
         name: "first-run-absent-slots",
         description:
-          "Comma-separated original signup slot numbers absent from run one. Split: exclude only from the first post. Combined: exclude all specified absences.",
+          "Comma-separated original signup slot numbers absent from the first split post. Combined: exclude all specified absences.",
         required: false,
       },
       {
         name: "second-run-absent-slots",
         description:
-          "Original signup slot numbers absent from run two. Split: exclude only from the second post. Combined: exclude all specified absences.",
+          "Original signup slot numbers absent from the second split post. Combined: exclude all specified absences.",
         required: false,
       },
     ],

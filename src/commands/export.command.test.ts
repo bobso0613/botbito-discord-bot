@@ -137,9 +137,9 @@ const createInteraction = () => {
     isChatInputCommand: () => true,
     options: {
       getString: jest.fn((name: string): string | null =>
-        name === "vendor" ? "Vendor" : null,
+        name === "first-vendor-name" ? "Vendor" : null,
       ),
-      getBoolean: jest.fn((): boolean | null => null),
+      getBoolean: jest.fn((_name: string): boolean | null => null),
     },
     guild: { channels: { fetch: jest.fn(async () => forum) } },
     forum,
@@ -167,7 +167,9 @@ describe("/export", () => {
       instanceType: "Endless Tower",
     });
     const interaction = createInteraction();
-    interaction.options.getBoolean.mockReturnValue(true);
+    interaction.options.getBoolean.mockImplementation(
+      (name) => name === "split",
+    );
     await executeExport(interaction as never);
     expect(interaction.create).toHaveBeenCalledTimes(1);
     expect(interaction.editReply).toHaveBeenCalledWith(
@@ -262,14 +264,16 @@ describe("/export", () => {
     });
     const interaction = createInteraction();
     const options: Record<string, string | boolean> = {
-      vendor: "Vendor",
+      "first-vendor-name": "Vendor",
       split: true,
       "first-run-absent-slots": "1",
     };
     interaction.options.getString.mockImplementation(
       (name: string) => (options[name] as string | undefined) ?? null,
     );
-    interaction.options.getBoolean.mockImplementation(() => true);
+    interaction.options.getBoolean.mockImplementation(
+      (name) => name === "split",
+    );
     await executeExport(interaction as never);
     const calls = interaction.create.mock.calls as unknown as Array<
       [{ name: string; message: { content: string } }]
@@ -283,10 +287,52 @@ describe("/export", () => {
     expect(calls[1]![0].message.content).toContain("<@alice>");
   });
 
+  it("reverses split instance order and applies first/second options to that order", async () => {
+    const base = buildSheet();
+    getSignupSheet.mockResolvedValue({
+      ...base,
+      instanceType: ["Endless Tower", "Endless Cellar"],
+      slots: base.slots.map((slot) =>
+        slot.number === 2
+          ? { ...slot, signupUserId: "bob", signupDisplayName: "Bob" }
+          : slot,
+      ),
+    });
+    const interaction = createInteraction();
+    const stringOptions: Record<string, string> = {
+      "first-vendor-name": "First Vendor",
+      "second-vendor-name": "Second Vendor",
+      "first-run-absent-slots": "1",
+      "second-run-absent-slots": "2",
+    };
+    interaction.options.getString.mockImplementation(
+      (name: string) => stringOptions[name] ?? null,
+    );
+    interaction.options.getBoolean.mockImplementation(
+      (name) => name === "split" || name === "reverse-instance-order",
+    );
+
+    await executeExport(interaction as never);
+
+    const calls = interaction.create.mock.calls as unknown as Array<
+      [{ name: string; message: { content: string } }]
+    >;
+    expect(calls.map(([call]) => call.name)).toEqual([
+      "\u23f3(EC) Endless Tower - 01/10 [\u{1F4C9}]",
+      "\u23f3(ET) Endless Tower - 01/10 [\u{1FA9C}]",
+    ]);
+    expect(calls[0]![0].message.content).toContain("Vendor: **First Vendor**");
+    expect(calls[0]![0].message.content).toContain("<@bob>");
+    expect(calls[0]![0].message.content).not.toContain("<@alice>");
+    expect(calls[1]![0].message.content).toContain("Vendor: **Second Vendor**");
+    expect(calls[1]![0].message.content).toContain("<@alice>");
+    expect(calls[1]![0].message.content).not.toContain("<@bob>");
+  });
+
   it("rejects invalid first-run absent slots", async () => {
     const interaction = createInteraction();
     interaction.options.getString.mockImplementation((name: string) =>
-      name === "vendor" ? "Vendor" : "abc",
+      name === "first-vendor-name" ? "Vendor" : "abc",
     );
     await executeExport(interaction as never);
     expect(interaction.create).not.toHaveBeenCalled();
@@ -303,10 +349,14 @@ describe("/export", () => {
         instanceType: ["Endless Tower", "Endless Cellar"],
       });
       const first = createInteraction();
-      first.options.getBoolean.mockReturnValue(split);
+      first.options.getBoolean.mockImplementation((name) =>
+        name === "split" ? split : null,
+      );
       await executeExport(first as never);
       const second = createInteraction();
-      second.options.getBoolean.mockReturnValue(!split);
+      second.options.getBoolean.mockImplementation((name) =>
+        name === "split" ? !split : null,
+      );
       await executeExport(second as never);
       expect(second.create).not.toHaveBeenCalled();
       expect(second.editReply).toHaveBeenCalledWith(
@@ -323,7 +373,7 @@ describe("/export", () => {
         instanceType: ["Endless Tower", "Endless Cellar"],
       });
       const first = createInteraction();
-      first.options.getBoolean.mockReturnValue(true);
+      first.options.getBoolean.mockImplementation((name) => name === "split");
       if (failure === "creation") {
         first.create
           .mockResolvedValueOnce({ id: "completed", send: jest.fn() })
@@ -342,7 +392,7 @@ describe("/export", () => {
         ),
       );
       const retry = createInteraction();
-      retry.options.getBoolean.mockReturnValue(true);
+      retry.options.getBoolean.mockImplementation((name) => name === "split");
       await executeExport(retry as never);
       expect(retry.create).toHaveBeenCalledTimes(1);
     },
