@@ -1,5 +1,6 @@
 import {
   MessageFlags,
+  RESTJSONErrorCodes,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
   type ModalSubmitInteraction,
@@ -9,6 +10,12 @@ import type { InteractionContext } from "../types/interaction-context.js";
 import { logger } from "./logger.js";
 
 export type { InteractionContext } from "../types/interaction-context.js";
+
+export const isUnknownInteractionError = (error: unknown): boolean =>
+  typeof error === "object" &&
+  error !== null &&
+  "code" in error &&
+  error.code === RESTJSONErrorCodes.UnknownInteraction;
 
 export const replyWithFailureMessage = async (
   interaction:
@@ -28,6 +35,12 @@ export const replyWithFailureMessage = async (
       });
     }
   } catch (error) {
+    if (isUnknownInteractionError(error)) {
+      logger.warn(
+        `Interaction expired while sending error response: interactionId=${interaction.id}`,
+      );
+      return;
+    }
     logger.error("Failed to send interaction error response:", error);
   }
 };

@@ -23,14 +23,21 @@ export const COMMAND_GUIDE: ReadonlyArray<{
   {
     name: "/payout",
     summary:
-      "View your balances and Currently Vending links; overflow keeps the same privacy setting.",
+      "View your balances or another user's; selected-user replies are always public.",
     description:
-      "View balances and 🛒Currently Vending below Distributed. Lists this server's signup-exports threads with your exact <@ID> in saved contents, a current title containing ⏳, and no NO SHARE (case-insensitive). Threads appear even with zero balances; an empty list shows None. Long lists continue in separate messages with the same privacy setting. Missing or malformed export history shows None without hiding balances.",
+      "View balances and 🛒Currently Vending below Distributed. Optionally select another user; their payout is always shown publicly, even if sendprivately is true. Lists this server's signup-exports threads with the selected member's exact <@ID> in saved contents, a current title containing ⏳, and no NO SHARE (case-insensitive). Threads appear even with zero balances; an empty list shows None. Long lists continue in separate messages with the same privacy setting. Missing or malformed export history shows None without hiding balances.",
     emoji: "💰",
     parameters: [
       {
+        name: "user",
+        description:
+          "Show this user's payout details publicly (overrides sendprivately)",
+        required: false,
+      },
+      {
         name: "sendprivately",
-        description: "Send the payout details privately (default: public)",
+        description:
+          "Send privately (default: public); ignored when user is selected",
         required: false,
       },
     ],
@@ -520,7 +527,7 @@ export const COMMAND_GUIDE: ReadonlyArray<{
   {
     name: "/postpone",
     description:
-      "Shift the run's date/time later without touching the roster and post a public action notice",
+      "Shift the run's date/time without changing the roster, post a public notice, and refresh configured guild schedule announcements",
     emoji: "⏳",
     parameters: [
       {
@@ -533,7 +540,7 @@ export const COMMAND_GUIDE: ReadonlyArray<{
   {
     name: "/next",
     description:
-      "Shift the date/time, clear the roster for a fresh run, and post a public action notice",
+      "Shift the date/time, clear the roster for a fresh run, post a public notice, and refresh configured guild schedule announcements",
     emoji: "⏭️",
     parameters: [
       {
@@ -546,7 +553,7 @@ export const COMMAND_GUIDE: ReadonlyArray<{
   {
     name: "/gonow",
     description:
-      "Set the run to now, optionally offset by a duration, and post a public action notice",
+      "Set the run to now, optionally offset by a duration, post a public notice, and refresh configured guild schedule announcements",
     emoji: "🚀",
     parameters: [
       {
@@ -559,7 +566,7 @@ export const COMMAND_GUIDE: ReadonlyArray<{
   {
     name: "/sdt",
     description:
-      "Set the date and time, or `TBD` to clear it, then post a public action notice",
+      "Set or clear (`TBD`) the date and time, post a public notice, and refresh configured guild schedule announcements",
     emoji: "📅",
     parameters: [
       {
@@ -633,8 +640,8 @@ export const COMMAND_GUIDE: ReadonlyArray<{
     emoji: "📤",
     parameters: [
       {
-        name: "vendor",
-        description: "Vendor name(s), or none",
+        name: "first-vendor-name",
+        description: "Vendor for the first split post, or none",
         required: true,
       },
       {
@@ -644,20 +651,27 @@ export const COMMAND_GUIDE: ReadonlyArray<{
         required: false,
       },
       {
+        name: "reverse-instance-order",
+        description:
+          "Export the second listed instance type first; first/second vendor and absent-slot options follow this order",
+        required: false,
+      },
+      {
         name: "second-vendor-name",
-        description: "Vendor for the second split post; defaults to vendor",
+        description:
+          "Vendor for the second split post; defaults to first vendor",
         required: false,
       },
       {
         name: "first-run-absent-slots",
         description:
-          "Comma-separated original signup slot numbers absent from run one. Split: exclude only from the first post. Combined: exclude all specified absences.",
+          "Comma-separated original signup slot numbers absent from the first split post. Combined: exclude all specified absences.",
         required: false,
       },
       {
         name: "second-run-absent-slots",
         description:
-          "Original signup slot numbers absent from run two. Split: exclude only from the second post. Combined: exclude all specified absences.",
+          "Original signup slot numbers absent from the second split post. Combined: exclude all specified absences.",
         required: false,
       },
     ],
@@ -676,7 +690,7 @@ export const COMMAND_GUIDE: ReadonlyArray<{
       {
         name: "which",
         description:
-          "Who to ping (Main Roster, Reserves, TBC, All; defaults to Main Roster)",
+          "Who to ping (Main Roster, Reserves, TBC, a party on this sheet, or All; defaults to Main Roster)",
         required: false,
       },
       {

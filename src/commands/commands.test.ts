@@ -81,6 +81,7 @@ const createInteraction = (overrides: Record<string, unknown> = {}) => ({
     getBoolean: jest
       .fn<(name: string) => boolean | null>()
       .mockReturnValue(null),
+    getUser: jest.fn().mockReturnValue(null),
   },
   ...overrides,
 });
@@ -218,6 +219,7 @@ describe("command handlers", () => {
 
   it("exposes public-by-default private response options for payout commands", () => {
     expect(payoutCommand.data.toJSON().options).toEqual([
+      expect.objectContaining({ name: "user", type: 6 }),
       expect.objectContaining({ name: "sendprivately", type: 5 }),
     ]);
     expect(
@@ -976,6 +978,7 @@ describe("command handlers", () => {
         getBoolean: jest.fn((name: string) =>
           name === "sendprivately" ? true : null,
         ),
+        getUser: jest.fn().mockReturnValue(null),
       },
     });
 

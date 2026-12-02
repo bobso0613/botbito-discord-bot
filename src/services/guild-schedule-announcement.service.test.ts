@@ -1,5 +1,5 @@
 import { describe, expect, it, jest } from "@jest/globals";
-import type { Message } from "discord.js";
+import { ChannelType, Collection, type Message } from "discord.js";
 import type { DiscordSettings } from "../types/discord-settings.js";
 
 const guildId = "guild-id";
@@ -28,6 +28,10 @@ jest.unstable_mockModule("../config/discord-settings.js", () => ({
   DISCORD_SETTINGS,
 }));
 
+jest.unstable_mockModule("./signup-sheet.service.js", () => ({
+  getGuildSignupSheets: jest.fn<() => Promise<object>>().mockResolvedValue({}),
+}));
+
 const {
   buildGuildScheduleRefreshLogMessage,
   getAnnouncedTitleForChannel,
@@ -41,6 +45,7 @@ const {
   isIdentifierAnnounced,
   isTitleChangeConfirmed,
   registerGuildScheduleAnnouncementListener,
+  refreshGuildScheduleAfterSignupSave,
 } = await import("./guild-schedule-announcement.service.js");
 
 const createMessage = ({
@@ -75,6 +80,125 @@ const createMessage = ({
       },
     ],
   }) as unknown as Message;
+
+describe("signup save schedule refresh", () => {
+  it("replaces announcements after a save in a tracked category", async () => {
+    const deleteMessage = jest.fn();
+    const send = jest.fn();
+    const announcementChannel = {
+      type: ChannelType.GuildText,
+      name: "schedule",
+      messages: {
+        fetch: jest
+          .fn()
+          .mockResolvedValue(
+            new Collection([["old", { id: "old", delete: deleteMessage }]]),
+          ),
+      },
+      send,
+    };
+    const message = {
+      ...createMessage({ timestamp: "4102444800", authorId: "botbito-id" }),
+      id: "signup-message",
+      createdTimestamp: 1,
+      author: {
+        id: "botbito-id",
+        username: "bot",
+        tag: "bot",
+        displayName: "bot",
+        displayAvatarURL: () => "https://example.com/avatar.png",
+      },
+    };
+    const sourceChannel = {
+      type: ChannelType.GuildText,
+      id: "source-channel-id",
+      name: "run",
+      url: "https://discord.com/channels/guild-id/source-channel-id",
+      parentId: categoryId,
+      permissionsFor: () => ({ has: () => true }),
+      messages: {
+        fetch: jest.fn().mockResolvedValue(
+          new Collection([
+            [message.id, message],
+            [
+              "old-schedule",
+              {
+                ...createMessage({ timestamp: "4102440000", title: "Old Run" }),
+                id: "old-schedule",
+                createdTimestamp: 0,
+              },
+            ],
+          ]),
+        ),
+      },
+    };
+    const guild = {
+      id: guildId,
+      name: "Guild",
+      client: { user: { id: "botbito-id" } },
+      iconURL: () => null,
+      members: { me: { id: "bot" } },
+      channels: {
+        cache: new Collection([[sourceChannel.id, sourceChannel]]),
+        fetch: jest.fn().mockResolvedValue(announcementChannel),
+      },
+    };
+    const interaction = {
+      guildId,
+      channelId: "source-channel-id",
+      fetchReply: jest.fn().mockResolvedValue({ ...message, guild }),
+    };
+
+    await refreshGuildScheduleAfterSignupSave(interaction as never);
+
+    expect(deleteMessage).toHaveBeenCalled();
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        embeds: expect.any(Array),
+        components: expect.any(Array),
+      }),
+    );
+    const sent = send.mock.calls[0]![0] as {
+      embeds: [{ data: { description: string } }];
+    };
+    expect(sent.embeds[0].data.description).toContain("Monday Sealed Shrine");
+    expect(sent.embeds[0].data.description).toContain("<t:4102444800:F>");
+    expect(sent.embeds[0].data.description).not.toContain("Old Run");
+  });
+
+  it.each(["excluded-channel-id", scheduleTextChannelId])(
+    "skips untracked channel %s",
+    async (channelId) => {
+      const source = DISCORD_SETTINGS.guildScheduleSourceByGuild[guildId];
+      source.excludedChannelIds = ["excluded-channel-id"];
+      const fetchReply = jest.fn();
+      try {
+        await refreshGuildScheduleAfterSignupSave({
+          guildId,
+          channelId,
+          fetchReply,
+        } as never);
+        expect(fetchReply).not.toHaveBeenCalled();
+      } finally {
+        source.excludedChannelIds = [];
+      }
+    },
+  );
+
+  it("skips channels outside configured categories", async () => {
+    const interaction = {
+      guildId,
+      channelId: "source-channel-id",
+      fetchReply: jest
+        .fn()
+        .mockResolvedValue(createMessage({ parentId: "other" })),
+    };
+
+    await refreshGuildScheduleAfterSignupSave(interaction as never);
+
+    expect(interaction.fetchReply).toHaveBeenCalled();
+  });
+});
 
 describe("isGuildScheduleChangeMessage", () => {
   it("serializes concurrent schedule message events for the same guild", async () => {

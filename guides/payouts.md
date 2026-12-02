@@ -10,7 +10,7 @@ Payout data is read from the `Combined` sheet over the `A:ZZ` range.
 - Row 2 contains the payout headers: `Pending`, `Share Ready`, and `Distributed`.
 - Column A contains Discord tags, such as `@username`.
 
-For `/payout`, the bot finds the matching Discord tag in column A, selects the status columns belonging to the server where the command was run, and displays those three values. Empty or invalid cells are treated as `0 z`.
+For `/payout`, the bot finds the invoking user's Discord tag in column A, selects the status columns belonging to the server where the command was run, and displays those three values and any currently vending threads. The optional `user` selects another member and always produces a public reply; `sendprivately` applies only when looking up yourself. Empty or invalid cells are treated as `0 z`.
 
 For `/payoutsummary`, the bot selects that guild's `Pending`, `Share Ready`, or `Distributed` column according to the `amount` parameter, includes every non-zero row, calculates the displayed total, and applies the requested sorting options.
 

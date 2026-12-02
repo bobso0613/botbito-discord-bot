@@ -5,7 +5,9 @@ import type { PayoutDetails, PayoutLookup } from "../types/payout.js";
 const getPayoutDetails =
   jest.fn<(lookup: PayoutLookup) => Promise<PayoutDetails>>();
 const getCurrentlyVendingThreads =
-  jest.fn<typeof import("../services/signup-export.service.js").getCurrentlyVendingThreads>();
+  jest.fn<
+    typeof import("../services/signup-export.service.js").getCurrentlyVendingThreads
+  >();
 const buildPayoutEmbed = jest.fn().mockReturnValue([{ kind: "payout" }]);
 const buildPayoutEmbedNotJoined = jest
   .fn()
@@ -34,7 +36,11 @@ const createInteraction = (guildIdValue: string | null = guildId) => ({
   deferReply: jest.fn(),
   editReply: jest.fn(),
   followUp: jest.fn(),
-  options: { getBoolean: jest.fn().mockReturnValue(false) },
+  guild: { members: { fetch: jest.fn().mockResolvedValue(undefined) } },
+  options: {
+    getBoolean: jest.fn().mockReturnValue(false),
+    getUser: jest.fn().mockReturnValue(null),
+  },
 });
 
 describe("payout command", () => {
@@ -72,6 +78,51 @@ describe("payout command", () => {
     );
     expect(interaction.editReply).toHaveBeenCalledWith({
       embeds: [{ kind: "payout" }],
+    });
+  });
+
+  it("shows a selected user's payout publicly even when sendprivately is true", async () => {
+    buildPayoutEmbed.mockReturnValue([
+      { kind: "payout" },
+      { kind: "continued" },
+    ]);
+    const selectedUser = {
+      id: "22222",
+      username: "bob",
+      globalName: "Bobby",
+      tag: "bob#0001",
+      displayAvatarURL: jest.fn().mockReturnValue("avatar-url"),
+    };
+    const interaction = createInteraction();
+    interaction.options.getBoolean.mockReturnValue(true);
+    interaction.options.getUser.mockReturnValue(selectedUser as never);
+    interaction.guild.members.fetch.mockResolvedValue({
+      displayName: "Bob Member",
+    } as never);
+
+    await payoutCommand.execute(interaction as never);
+
+    expect(interaction.deferReply).toHaveBeenCalledWith({});
+    expect(getPayoutDetails).toHaveBeenCalledWith({
+      guildId,
+      discordTag: "bob#0001",
+    });
+    expect(getCurrentlyVendingThreads).toHaveBeenCalledWith(
+      expect.objectContaining(interaction.client),
+      guildId,
+      "22222",
+    );
+    expect(buildPayoutEmbed).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        userId: "22222",
+        displayName: "Bob Member",
+        userAvatarUrl: "avatar-url",
+      }),
+      [],
+    );
+    expect(interaction.followUp).toHaveBeenCalledWith({
+      embeds: [{ kind: "continued" }],
     });
   });
 

@@ -3,6 +3,7 @@ import {
   SlashCommandBuilder,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
+  type User,
 } from "discord.js";
 import { PAYOUT_GUILD_IDS } from "../config/discord-settings.js";
 import { getPayoutDetails } from "../services/payout.service.js";
@@ -17,14 +18,17 @@ import { getInteractionContext } from "../utils/interaction-context.js";
 export type PayoutInteraction = ChatInputCommandInteraction | ButtonInteraction;
 
 /**
- * Sends the invoking member's sheet balances and qualifying signup-export vending threads.
+ * Sends the selected member's sheet balances and qualifying signup-export vending threads.
  * Shows the not-joined response only when all balances are zero and no vending threads qualify.
+ * Selected-user requests are always public, regardless of the privacy option.
  * @param interaction Slash-command or payout-status button interaction in a supported guild.
  * @param sendPrivately Whether to send the response ephemerally instead of publicly.
+ * @param selectedUser Optional user whose payout details should be shown.
  */
 export const sendPayout = async (
   interaction: PayoutInteraction,
   sendPrivately: boolean,
+  selectedUser: User | null = null,
 ): Promise<void> => {
   if (!interaction.guildId || !PAYOUT_GUILD_IDS.includes(interaction.guildId)) {
     await interaction.reply({
@@ -35,10 +39,29 @@ export const sendPayout = async (
     return;
   }
 
+  const isPrivate = sendPrivately && !selectedUser;
   await interaction.deferReply(
-    sendPrivately ? { flags: MessageFlags.Ephemeral } : {},
+    isPrivate ? { flags: MessageFlags.Ephemeral } : {},
   );
-  const context = getInteractionContext(interaction);
+  const invokingContext = getInteractionContext(interaction);
+  const selectedMember = selectedUser
+    ? await interaction.guild?.members
+        .fetch(selectedUser.id)
+        .catch(() => undefined)
+    : undefined;
+  const context = selectedUser
+    ? {
+        ...invokingContext,
+        userId: selectedUser.id,
+        username: selectedUser.username,
+        discordTag: selectedUser.tag,
+        displayName:
+          selectedMember?.displayName ??
+          selectedUser.globalName ??
+          selectedUser.username,
+        userAvatarUrl: selectedUser.displayAvatarURL(),
+      }
+    : invokingContext;
   const details = await getPayoutDetails({
     guildId: interaction.guildId,
     discordTag: context.discordTag,
@@ -60,7 +83,7 @@ export const sendPayout = async (
     await previous;
     await interaction.followUp({
       embeds: [embed],
-      ...(sendPrivately ? { flags: MessageFlags.Ephemeral } : {}),
+      ...(isPrivate ? { flags: MessageFlags.Ephemeral } : {}),
     });
   }, Promise.resolve());
 };
@@ -69,7 +92,13 @@ export const sendPayout = async (
 export const payoutCommand: Command = {
   data: new SlashCommandBuilder()
     .setName("payout")
-    .setDescription("Get your payout details")
+    .setDescription("Get payout details for yourself or another user")
+    .addUserOption((option) =>
+      option
+        .setName("user")
+        .setDescription("Show this user's payout details")
+        .setRequired(false),
+    )
     .addBooleanOption((option) =>
       option
         .setName("sendprivately")
@@ -81,6 +110,7 @@ export const payoutCommand: Command = {
     await sendPayout(
       interaction,
       interaction.options.getBoolean("sendprivately") ?? false,
+      interaction.options.getUser("user"),
     );
   },
 };

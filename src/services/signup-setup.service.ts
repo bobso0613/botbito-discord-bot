@@ -37,6 +37,7 @@ import {
 } from "../constants/signup.js";
 import { COOLDOWN_INSTANCE_TYPES } from "../constants/cooldowns.js";
 import { DISCORD_SETTINGS } from "../config/discord-settings.js";
+import { refreshGuildScheduleAfterSignupSave } from "./guild-schedule-announcement.service.js";
 import {
   addConfirmationKey,
   executeAdd,
@@ -638,6 +639,26 @@ export const handleSignupNoRosterChangesButton = async (
   }
   await saveSignupSheet(sheet);
   await publish(interaction, sheet);
+  await refreshGuildScheduleAfterSignupSave(interaction);
+};
+
+const formatRosterUpdateMessage = (sheet: SignupSheet): string => {
+  const unresolvedNames = [
+    ...new Set(
+      sheet.slots.flatMap((slot) =>
+        !slot.signupUserId && slot.signupDisplayName
+          ? [slot.signupDisplayName]
+          : [],
+      ),
+    ),
+  ];
+  if (!unresolvedNames.length) return "Roster updated.";
+  const instructions =
+    "After saving, re-add these players with `/add` using Discord mentions to fix their signup links.";
+  const detailed = `Roster updated.\nCould not link these names to Discord accounts: ${unresolvedNames.join(", ")}. ${instructions}`;
+  return detailed.length <= 2000
+    ? detailed
+    : `Roster updated.\nCould not link ${unresolvedNames.length} names to Discord accounts. ${instructions}`;
 };
 
 /**
@@ -678,7 +699,8 @@ export const handleSignupRosterMessage = async (
     sheet.slots = parsedRoster.slots;
     if (parsedRoster.partySizes) sheet.partySizes = parsedRoster.partySizes;
     await message.reply({
-      content: "Roster updated.",
+      content: formatRosterUpdateMessage(sheet),
+      allowedMentions: { parse: [] },
       components: [buildSetupPromptButtons()],
     });
     return;

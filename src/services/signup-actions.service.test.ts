@@ -6,7 +6,14 @@ const getSignupSheet =
   jest.fn<
     (guildId: string, channelId: string) => Promise<SignupSheet | null>
   >();
-const mutateSignupSheet = jest.fn();
+const mutateSignupSheet =
+  jest.fn<
+    (
+      guildId: string,
+      channelId: string,
+      mutate: (sheet: SignupSheet) => string | null,
+    ) => Promise<{ sheet: SignupSheet | null; error: string | null }>
+  >();
 const buildSignupSheetEmbed = jest.fn().mockReturnValue({ data: {} });
 
 jest.unstable_mockModule("./signup-sheet.service.js", () => ({
@@ -29,6 +36,7 @@ const {
   resolveTargetUser,
   sendActionNotices,
   sendReplacementNotices,
+  update,
 } = await import("./signup-actions.service.js");
 
 const createSheet = (): SignupSheet => ({
@@ -52,6 +60,110 @@ const createSheet = (): SignupSheet => ({
 describe("signup actions service", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it.each([
+    { deferred: false, replied: false },
+    { deferred: true, replied: false },
+    { deferred: false, replied: true },
+  ])(
+    "acknowledges before mutation for deferred=$deferred, replied=$replied",
+    async (state) => {
+      const events: string[] = [];
+      const sheet = createSheet();
+      const interaction = {
+        ...state,
+        guildId: "guild-id",
+        channelId: "channel-id",
+        deferReply: jest.fn(async () => {
+          events.push("defer");
+          interaction.deferred = true;
+        }),
+        editReply: jest.fn(async () => {
+          events.push("edit");
+        }),
+        reply: jest.fn(),
+      };
+      mutateSignupSheet.mockImplementationOnce(async () => {
+        events.push("mutate");
+        return { sheet, error: null };
+      });
+
+      await expect(update(interaction as never, () => null)).resolves.toBe(
+        sheet,
+      );
+
+      expect(events).toEqual(
+        state.deferred || state.replied
+          ? ["mutate", "edit"]
+          : ["defer", "mutate", "edit"],
+      );
+      expect(interaction.reply).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not mutate when acknowledgement fails", async () => {
+    const error = Object.assign(new Error("Unknown interaction"), {
+      code: 10062,
+    });
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      deferred: false,
+      replied: false,
+      deferReply: jest.fn(async () => {
+        throw error;
+      }),
+    };
+
+    await expect(update(interaction as never, () => null)).rejects.toBe(error);
+    expect(mutateSignupSheet).not.toHaveBeenCalled();
+  });
+
+  it.each(["Already signed up.", "MISSING_SHEET"])(
+    "sends %s privately after its own public deferral",
+    async (error) => {
+      mutateSignupSheet.mockResolvedValueOnce({ sheet: null, error });
+      const interaction = {
+        guildId: "guild-id",
+        channelId: "channel-id",
+        deferred: false,
+        replied: false,
+        deferReply: jest.fn(),
+        deleteReply: jest.fn(async () => {
+          throw new Error("already deleted");
+        }),
+        followUp: jest.fn(),
+        editReply: jest.fn(),
+      };
+
+      await update(interaction as never, () => null);
+
+      expect(interaction.deleteReply).toHaveBeenCalled();
+      expect(interaction.followUp).toHaveBeenCalledWith({
+        content:
+          error === "MISSING_SHEET"
+            ? "There is no signup sheet in this text channel. Use `/newrun` first."
+            : error,
+        flags: MessageFlags.Ephemeral,
+      });
+      expect(interaction.editReply).not.toHaveBeenCalled();
+    },
+  );
+
+  it("edits an acknowledgement created by the caller on validation failure", async () => {
+    mutateSignupSheet.mockResolvedValueOnce({ sheet: null, error: "Invalid." });
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      deferred: true,
+      replied: false,
+      deferReply: jest.fn(),
+      editReply: jest.fn(),
+    };
+    await update(interaction as never, () => null);
+    expect(interaction.editReply).toHaveBeenCalledWith("Invalid.");
+    expect(interaction.deferReply).not.toHaveBeenCalled();
   });
 
   it.each([

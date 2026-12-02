@@ -13,6 +13,7 @@ import {
   SIGNUP_GUILD_IDS,
 } from "../config/discord-settings.js";
 import { COOLDOWN_INSTANCE_TYPES } from "../constants/cooldowns.js";
+import { refreshGuildScheduleAfterSignupSave } from "../services/guild-schedule-announcement.service.js";
 import {
   MAX_DISCORD_MESSAGE_LENGTH,
   INSTANCE_TYPE_NONE_VALUE,
@@ -42,6 +43,7 @@ import {
   pendingSetupSnapshots,
   showSetup,
 } from "../services/signup-setup.service.js";
+import { getSignupSheet } from "../services/signup-sheet.service.js";
 import type { Command } from "../types/command.js";
 import type { SignupSheet } from "../types/signup-sheet.js";
 import {
@@ -149,6 +151,25 @@ const addSignupOptions = (
 type PingContentFormatter = (recipientMentions: string) => string;
 
 const getPingRecipientIds = (sheet: SignupSheet, which: string): string[] => {
+  const partyMatch = /^party-(\d+)$/.exec(which);
+  if (partyMatch) {
+    const partyIndex = Number(partyMatch[1]) - 1;
+    if (partyIndex < 0 || partyIndex >= sheet.partySizes.length) return [];
+    const partySize = sheet.partySizes[partyIndex];
+    if (partySize === undefined) return [];
+    const partyStart = sheet.partySizes
+      .slice(0, partyIndex)
+      .reduce((total, size) => total + size, 0);
+    const partySlots = sheet.slots.slice(partyStart, partyStart + partySize);
+    return [
+      ...new Set(
+        partySlots.flatMap((slot) =>
+          slot.signupUserId ? [slot.signupUserId] : [],
+        ),
+      ),
+    ];
+  }
+
   const mainIds = sheet.slots.flatMap((slot) =>
     slot.signupUserId ? [slot.signupUserId] : [],
   );
@@ -768,11 +789,13 @@ const signupCommandDefinitions: Command[] = [
         if (name === "next") s.reserves = [];
         return null;
       });
-      if (updatedSheet)
+      if (updatedSheet) {
+        await refreshGuildScheduleAfterSignupSave(i);
         await sendSignupNotice(
           i,
           `${formatInvokerName(i)} has set the run schedule to ${formatScheduleNotice(updatedSheet.timestamp)}.`,
         );
+      }
     },
   })),
   {
@@ -793,11 +816,13 @@ const signupCommandDefinitions: Command[] = [
         s.timestamp = Math.floor(Date.now() / 1000) + delta;
         return null;
       });
-      if (updatedSheet)
+      if (updatedSheet) {
+        await refreshGuildScheduleAfterSignupSave(i);
         await sendSignupNotice(
           i,
           `${formatInvokerName(i)} has set the run schedule to ${formatScheduleNotice(updatedSheet.timestamp)}.`,
         );
+      }
     },
   },
   {
@@ -825,11 +850,13 @@ const signupCommandDefinitions: Command[] = [
         s.scheduleTimezone = schedule.scheduleTimezone;
         return null;
       });
-      if (updatedSheet)
+      if (updatedSheet) {
+        await refreshGuildScheduleAfterSignupSave(i);
         await sendSignupNotice(
           i,
           `${formatInvokerName(i)} has set the run schedule to ${formatScheduleNotice(updatedSheet.timestamp)}.`,
         );
+      }
     },
   },
   ...["last", "s", "show"].map((name) => ({
@@ -868,12 +895,7 @@ const signupCommandDefinitions: Command[] = [
           .setName("which")
           .setDescription("Who to ping")
           .setRequired(false)
-          .addChoices(
-            { name: "Main Roster", value: "main" },
-            { name: "Reserves", value: "reserves" },
-            { name: "TBC", value: "tbc" },
-            { name: "All", value: "all" },
-          ),
+          .setAutocomplete(true),
       )
       .addStringOption((o) =>
         o
@@ -893,17 +915,37 @@ const signupCommandDefinitions: Command[] = [
       }
       const which = i.options.getString("which") ?? "main";
       const where = i.options.getString("where") ?? "channel";
-      const ids = getPingRecipientIds(s, which);
-      const message = i.options.getString("message", true);
+      const partyMatch = /^party-(\d+)$/.exec(which);
       const whichLabels: Record<string, string> = {
         main: "Main Roster",
         reserves: "Reserves",
         tbc: "TBC",
         all: "All",
       };
+      const partyNumber = partyMatch ? Number(partyMatch[1]) : 0;
+      let whichLabel = Object.hasOwn(whichLabels, which)
+        ? whichLabels[which]
+        : undefined;
+      if (
+        partyMatch &&
+        which === `party-${partyNumber}` &&
+        partyNumber >= 1 &&
+        partyNumber <= s.partySizes.length
+      ) {
+        whichLabel = `Party ${partyNumber}`;
+      }
+      if (!whichLabel) {
+        await i.reply({
+          content: "Select a valid ping target from the suggested choices.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      const ids = getPingRecipientIds(s, which);
+      const message = i.options.getString("message", true);
       if (ids.length === 0) {
         await i.reply({
-          content: `There are no ${whichLabels[which] ?? which} users to ping.`,
+          content: `There are no ${whichLabel} users to ping.`,
           flags: MessageFlags.Ephemeral,
         });
         return;
@@ -914,8 +956,8 @@ const signupCommandDefinitions: Command[] = [
           : "";
       const formatPingContent: PingContentFormatter = (recipientMentions) =>
         where === "dm"
-          ? `-# 🔔Ping from **${i.user.displayName}** re: **${s.title}**:\n\n${message}\n\n${recipientMentions}\n-# ping to **${whichLabels[which] ?? which}**${dmDetails}`
-          : `-# 🔔Ping from **${i.user.displayName}**:\n\n${message}\n\n${recipientMentions}\n-# ping to **${whichLabels[which] ?? which}** | re: **${s.title}**`;
+          ? `-# 🔔Ping from **${i.user.displayName}** re: **${s.title}**:\n\n${message}\n\n${recipientMentions}\n-# ping to **${whichLabel}**${dmDetails}`
+          : `-# 🔔Ping from **${i.user.displayName}**:\n\n${message}\n\n${recipientMentions}\n-# ping to **${whichLabel}** | re: **${s.title}**`;
       if (where === "dm") {
         await sendDirectMessagePing(i, s, ids, formatPingContent);
         return;
@@ -949,6 +991,31 @@ const signupCommandDefinitions: Command[] = [
     },
   },
 ];
+
+export const handlePingAutocomplete = async (
+  interaction: AutocompleteInteraction,
+): Promise<void> => {
+  const sheet =
+    interaction.guildId && interaction.channelId
+      ? await getSignupSheet(interaction.guildId, interaction.channelId)
+      : null;
+  const focused = interaction.options.getFocused().trim().toLowerCase();
+  const choices = [
+    { name: "Main Roster", value: "main" },
+    { name: "Reserves", value: "reserves" },
+    { name: "TBC", value: "tbc" },
+    ...Array.from({ length: sheet?.partySizes.length ?? 0 }, (_, index) => ({
+      name: `Party ${index + 1}`,
+      value: `party-${index + 1}`,
+    })),
+    { name: "All", value: "all" },
+  ];
+  await interaction.respond(
+    choices
+      .filter((choice) => choice.name.toLowerCase().includes(focused))
+      .slice(0, 25),
+  );
+};
 
 /** Responds with compact autocomplete values for configured instance types. */
 export const handleSetInstanceTypeAutocomplete = async (

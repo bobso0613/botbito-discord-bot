@@ -191,6 +191,53 @@ describe("signup-sheet utils", () => {
       expect(parsed?.partySizes).toEqual([1, 2]);
     });
 
+    it.each([
+      { signupValue: "", signupDisplayName: null, signupUserId: null },
+      {
+        signupValue: "New Player",
+        signupDisplayName: "New Player",
+        signupUserId: null,
+      },
+      {
+        signupValue: "Alice",
+        signupDisplayName: "Alice",
+        signupUserId: "user-1",
+      },
+    ])(
+      "accepts an added roster slot with signup '$signupValue'",
+      ({ signupValue, signupDisplayName, signupUserId }) => {
+        const slots = [
+          buildSlot({ signupDisplayName: "Alice", signupUserId: "user-1" }),
+        ];
+        const parsed = parseRosterWithPartySizes(
+          `Party 1:\n01: Tank -\nParty 2:\n02: Healer - ${signupValue}`,
+          slots,
+        );
+
+        expect(parsed?.partySizes).toEqual([1, 1]);
+        expect(parsed?.slots).toEqual([
+          buildSlot({ isTbc: false }),
+          buildSlot({
+            number: 2,
+            role: "Healer",
+            signupDisplayName,
+            signupUserId,
+            isTbc: false,
+          }),
+        ]);
+        expect(slots[0]?.signupUserId).toBe("user-1");
+      },
+    );
+
+    it("accepts a roster with party headers when no previous slots exist", () => {
+      const parsed = parseRosterWithPartySizes("Party 1:\n01: Tank -", []);
+
+      expect(parsed).toEqual({
+        slots: [buildSlot({ isTbc: false })],
+        partySizes: [1],
+      });
+    });
+
     it("rejects roster edits with more than 8 parties", () => {
       const slots = Array.from({ length: 9 }, (_, index) =>
         buildSlot({ number: index + 1, role: "DPS" }),

@@ -67,9 +67,9 @@ jobs:
           pull_requests="$(gh pr list \
             --state all \
             --base "$BASE_BRANCH" \
-            --head "$GITHUB_REPOSITORY_OWNER:$BRANCH_NAME" \
-            --json number,state)"
-          open_number="$(jq -r '[.[] | select(.state == "OPEN")][0].number // empty' <<< "$pull_requests")"
+            --head "$BRANCH_NAME" \
+            --json number,state,headRepositoryOwner)"
+          open_number="$(jq -r --arg owner "$GITHUB_REPOSITORY_OWNER" '[.[] | select(.headRepositoryOwner.login == $owner and .state == "OPEN")][0].number // empty' <<< "$pull_requests")"
 
           if [[ -n "$open_number" ]]; then
             gh pr edit "$open_number" --title "$title" --body-file "$body_file"
@@ -77,7 +77,7 @@ jobs:
             exit 0
           fi
 
-          closed_number="$(jq -r '[.[] | select(.state == "CLOSED" or .state == "MERGED")][0].number // empty' <<< "$pull_requests")"
+          closed_number="$(jq -r --arg owner "$GITHUB_REPOSITORY_OWNER" '[.[] | select(.headRepositoryOwner.login == $owner and (.state == "CLOSED" or .state == "MERGED"))][0].number // empty' <<< "$pull_requests")"
           if [[ -n "$closed_number" ]]; then
             echo "::warning::Pull request #$closed_number is already closed or merged; not creating a duplicate."
             exit 0
