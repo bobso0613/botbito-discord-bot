@@ -527,7 +527,7 @@ export const COMMAND_GUIDE: ReadonlyArray<{
   {
     name: "/postpone",
     description:
-      "Shift the run's date/time later without touching the roster and post a public action notice",
+      "Shift the run's date/time without changing the roster, post a public notice, and refresh configured guild schedule announcements",
     emoji: "⏳",
     parameters: [
       {
@@ -540,7 +540,7 @@ export const COMMAND_GUIDE: ReadonlyArray<{
   {
     name: "/next",
     description:
-      "Shift the date/time, clear the roster for a fresh run, and post a public action notice",
+      "Shift the date/time, clear the roster for a fresh run, post a public notice, and refresh configured guild schedule announcements",
     emoji: "⏭️",
     parameters: [
       {
@@ -553,7 +553,7 @@ export const COMMAND_GUIDE: ReadonlyArray<{
   {
     name: "/gonow",
     description:
-      "Set the run to now, optionally offset by a duration, and post a public action notice",
+      "Set the run to now, optionally offset by a duration, post a public notice, and refresh configured guild schedule announcements",
     emoji: "🚀",
     parameters: [
       {
