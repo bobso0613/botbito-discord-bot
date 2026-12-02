@@ -676,7 +676,7 @@ export const COMMAND_GUIDE: ReadonlyArray<{
       {
         name: "which",
         description:
-          "Who to ping (Main Roster, Reserves, TBC, All; defaults to Main Roster)",
+          "Who to ping (Main Roster, Reserves, TBC, a party on this sheet, or All; defaults to Main Roster)",
         required: false,
       },
       {

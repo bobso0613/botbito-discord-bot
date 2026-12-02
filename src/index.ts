@@ -21,6 +21,7 @@ import { sendMySchedule } from "./commands/mysched.command.js";
 import { sendPayout } from "./commands/payout.command.js";
 import { handleShareParticipantsMessage } from "./commands/payout-thread.command.js";
 import {
+  handlePingAutocomplete,
   handleSetInstanceTypeAutocomplete,
   handleSignupModal,
   handleSignupRosterButton,
@@ -314,6 +315,12 @@ const handleAutocompleteInteraction = async (
       await handleSetInstanceTypeAutocomplete(interaction);
     } catch (error) {
       logger.error("Set instance type autocomplete failed:", error);
+    }
+  } else if (interaction.commandName === "ping") {
+    try {
+      await handlePingAutocomplete(interaction);
+    } catch (error) {
+      logger.error("Ping autocomplete failed:", error);
     }
   }
 };

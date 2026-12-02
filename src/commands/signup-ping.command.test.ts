@@ -30,7 +30,8 @@ jest.unstable_mockModule("../services/signup-sheet.service.js", () => ({
   mutateSignupSheet,
 }));
 
-const { signupCommands } = await import("./signup.command.js");
+const { signupCommands, handlePingAutocomplete } =
+  await import("./signup.command.js");
 
 const pingCommand = signupCommands.find(
   (command) => command.data.name === "ping",
@@ -139,6 +140,95 @@ describe("/ping", () => {
       });
     },
   );
+
+  it("offers only parties on the current sheet through autocomplete", async () => {
+    const whichOption = pingCommand.data
+      .toJSON()
+      .options?.find((option) => option.name === "which");
+    expect(whichOption).toMatchObject({ autocomplete: true });
+    getSignupSheet.mockResolvedValue(buildSheet({ partySizes: [2, 1] }));
+    const interaction = {
+      guildId: "guild-1",
+      channelId: "channel-1",
+      options: { getFocused: () => "" },
+      respond: jest.fn(),
+    };
+    await handlePingAutocomplete(interaction as never);
+    expect(interaction.respond).toHaveBeenCalledWith([
+      { name: "Main Roster", value: "main" },
+      { name: "Reserves", value: "reserves" },
+      { name: "TBC", value: "tbc" },
+      { name: "Party 1", value: "party-1" },
+      { name: "Party 2", value: "party-2" },
+      { name: "All", value: "all" },
+    ]);
+  });
+
+  it("filters autocomplete suggestions and handles a missing sheet", async () => {
+    getSignupSheet.mockResolvedValue(null);
+    const interaction = {
+      guildId: "guild-1",
+      channelId: "channel-1",
+      options: { getFocused: () => "party" },
+      respond: jest.fn(),
+    };
+    await handlePingAutocomplete(interaction as never);
+    expect(interaction.respond).toHaveBeenCalledWith([]);
+  });
+
+  it("filters party suggestions by the typed text", async () => {
+    getSignupSheet.mockResolvedValue(buildSheet({ partySizes: [2, 1] }));
+    const interaction = {
+      guildId: "guild-1",
+      channelId: "channel-1",
+      options: { getFocused: () => "PARTY 2" },
+      respond: jest.fn(),
+    };
+    await handlePingAutocomplete(interaction as never);
+    expect(getSignupSheet).toHaveBeenCalledWith("guild-1", "channel-1");
+    expect(interaction.respond).toHaveBeenCalledWith([
+      { name: "Party 2", value: "party-2" },
+    ]);
+  });
+
+  it("pings only members in the selected party", async () => {
+    getSignupSheet.mockResolvedValue(
+      buildSheet({
+        partySizes: [2, 1],
+        slots: [
+          {
+            number: 1,
+            role: "Tank",
+            signupUserId: "user-1",
+            signupDisplayName: "Alice",
+            charNote: null,
+          },
+          {
+            number: 2,
+            role: "DPS",
+            signupUserId: "user-2",
+            signupDisplayName: "Bob",
+            charNote: null,
+          },
+          {
+            number: 3,
+            role: "Healer",
+            signupUserId: "user-3",
+            signupDisplayName: "Carol",
+            charNote: null,
+          },
+        ],
+      }),
+    );
+    const interaction = createInteraction("party-2");
+
+    await pingCommand.execute(interaction as never);
+
+    expect(interaction.reply).toHaveBeenCalledWith({
+      content:
+        "-# 🔔Ping from **Invoker**:\n\nhello\n\n<@user-3>\n-# ping to **Party 2** | re: **Test Run**",
+    });
+  });
 
   it("defaults to the main roster and channel when both options are omitted", async () => {
     getSignupSheet.mockResolvedValue(buildSheet());
