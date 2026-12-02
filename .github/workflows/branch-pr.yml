@@ -1,0 +1,90 @@
+name: Sync branch pull request
+
+on:
+  push:
+    branches-ignore:
+      - main
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: branch-pr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sync-pull-request:
+    if: github.event.deleted == false && github.ref_type == 'branch' && github.ref_name != 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out branch history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Create or update pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH_NAME: ${{ github.ref_name }}
+          BASE_BRANCH: main
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          base_ref="origin/$BASE_BRANCH"
+          if ! git show-ref --verify --quiet "refs/remotes/$base_ref"; then
+            echo "::error::Base branch $base_ref was not fetched."
+            exit 1
+          fi
+
+          base_sha="$(git merge-base "$base_ref" HEAD)"
+          mapfile -t commit_subjects < <(
+            git log --reverse --no-merges --format=%s "$base_sha..HEAD"
+          )
+
+          if (( ${#commit_subjects[@]} == 0 )); then
+            echo "No non-merge commits differ from $BASE_BRANCH; skipping PR sync."
+            exit 0
+          fi
+
+          title="${commit_subjects[0]}"
+          if (( ${#title} > 72 )); then
+            title="${title:0:69}..."
+          fi
+
+          body_file="$RUNNER_TEMP/pull-request-body.md"
+          {
+            printf '## Commit summary\n'
+            printf -- '- %s\n' "${commit_subjects[@]}"
+            printf '\n## Changed files\n'
+            git diff --name-status "$base_sha...HEAD" | sed 's/^/- /'
+            printf '\n## Validation\n- Not run by this PR automation.\n'
+          } > "$body_file"
+
+          pull_requests="$(gh pr list \
+            --state all \
+            --base "$BASE_BRANCH" \
+            --head "$GITHUB_REPOSITORY_OWNER:$BRANCH_NAME" \
+            --json number,state)"
+          open_number="$(jq -r '[.[] | select(.state == "OPEN")][0].number // empty' <<< "$pull_requests")"
+
+          if [[ -n "$open_number" ]]; then
+            gh pr edit "$open_number" --title "$title" --body-file "$body_file"
+            echo "Updated pull request #$open_number."
+            exit 0
+          fi
+
+          closed_number="$(jq -r '[.[] | select(.state == "CLOSED" or .state == "MERGED")][0].number // empty' <<< "$pull_requests")"
+          if [[ -n "$closed_number" ]]; then
+            echo "::warning::Pull request #$closed_number is already closed or merged; not creating a duplicate."
+            exit 0
+          fi
+
+          gh pr create \
+            --base "$BASE_BRANCH" \
+            --head "$BRANCH_NAME" \
+            --title "$title" \
+            --body-file "$body_file"
