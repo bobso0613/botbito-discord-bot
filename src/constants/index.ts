@@ -23,14 +23,21 @@ export const COMMAND_GUIDE: ReadonlyArray<{
   {
     name: "/payout",
     summary:
-      "View your balances and Currently Vending links; overflow keeps the same privacy setting.",
+      "View your balances or another user's; selected-user replies are always public.",
     description:
-      "View balances and 🛒Currently Vending below Distributed. Lists this server's signup-exports threads with your exact <@ID> in saved contents, a current title containing ⏳, and no NO SHARE (case-insensitive). Threads appear even with zero balances; an empty list shows None. Long lists continue in separate messages with the same privacy setting. Missing or malformed export history shows None without hiding balances.",
+      "View balances and 🛒Currently Vending below Distributed. Optionally select another user; their payout is always shown publicly, even if sendprivately is true. Lists this server's signup-exports threads with the selected member's exact <@ID> in saved contents, a current title containing ⏳, and no NO SHARE (case-insensitive). Threads appear even with zero balances; an empty list shows None. Long lists continue in separate messages with the same privacy setting. Missing or malformed export history shows None without hiding balances.",
     emoji: "💰",
     parameters: [
       {
+        name: "user",
+        description:
+          "Show this user's payout details publicly (overrides sendprivately)",
+        required: false,
+      },
+      {
         name: "sendprivately",
-        description: "Send the payout details privately (default: public)",
+        description:
+          "Send privately (default: public); ignored when user is selected",
         required: false,
       },
     ],
