@@ -1,4 +1,5 @@
 import { jest } from "@jest/globals";
+import { Collection } from "discord.js";
 import { COOLDOWN_INSTANCE_TYPES } from "../constants/cooldowns.js";
 import type { InstanceType } from "../constants/cooldowns.js";
 import type { SignupSheet } from "../types/signup-sheet.js";
@@ -136,6 +137,16 @@ const buildSheet = (overrides: Partial<SignupSheet> = {}): SignupSheet => ({
   ...overrides,
 });
 
+const createInteractionResponses = () => ({
+  reply: jest.fn(),
+  editReply: jest.fn(),
+  followUp: jest.fn(),
+  deferred: false,
+  deferReply: jest.fn(async function (this: { deferred: boolean }) {
+    this.deferred = true;
+  }),
+});
+
 const createInteraction = (
   input: string | null = null,
   userId = "user-1",
@@ -146,9 +157,7 @@ const createInteraction = (
   channelId: "channel-1",
   guild: { id: "guild-1", name: "Guild 1", iconURL: () => null },
   user: { id: userId, displayName: "Invoker" },
-  reply: jest.fn(),
-  followUp: jest.fn(),
-  deferred: false,
+  ...createInteractionResponses(),
   options: {
     getString: jest.fn((name: string) => {
       if (name === "input") return input;
@@ -410,10 +419,8 @@ describe("/setinstancetype", () => {
     }
 
     expect(saveSignupSheet).not.toHaveBeenCalled();
-    expect(interaction.reply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        content: expect.stringContaining("exceed Discord's embed limits"),
-      }),
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      expect.stringContaining("exceed Discord's embed limits"),
     );
   });
 
@@ -445,10 +452,8 @@ describe("/setinstancetype", () => {
     }
 
     expect(saveSignupSheet).not.toHaveBeenCalled();
-    expect(interaction.reply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        content: expect.stringContaining("exceed Discord's embed limits"),
-      }),
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      expect.stringContaining("exceed Discord's embed limits"),
     );
   });
 });
@@ -520,9 +525,7 @@ describe("/add options", () => {
             ({ input: "1", char: "Paladin", tbc: "yes" })[id] ?? "",
         ),
       },
-      reply: jest.fn(),
-      followUp: jest.fn(),
-      deferred: false,
+      ...createInteractionResponses(),
       client: {
         users: {
           fetch: jest
@@ -585,9 +588,7 @@ describe("/charnote", () => {
     channelId: "channel-1",
     guild: { id: "guild-1", name: "Guild 1", iconURL: () => null },
     user: { id: userId, displayName: "Invoker" },
-    reply: jest.fn(),
-    followUp: jest.fn(),
-    deferred: false,
+    ...createInteractionResponses(),
     options: {
       getString: jest.fn((name: string) => {
         if (name === "note") return note;
@@ -678,10 +679,8 @@ describe("/charnote", () => {
     await charNoteCommand.execute(interaction as never);
 
     expect(saveSignupSheet).not.toHaveBeenCalled();
-    expect(interaction.reply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        content: "That slot does not exist.",
-      }),
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      "That slot does not exist.",
     );
   });
 
@@ -693,11 +692,8 @@ describe("/charnote", () => {
     await charNoteCommand.execute(interaction as never);
 
     expect(saveSignupSheet).not.toHaveBeenCalled();
-    expect(interaction.reply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        content:
-          "You must be signed up in a party slot or reserve when no position is provided.",
-      }),
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      "You must be signed up in a party slot or reserve when no position is provided.",
     );
   });
 });
@@ -722,7 +718,7 @@ describe("/removecharnote and /rc", () => {
         ]),
       }),
     );
-    expect(interaction.reply).toHaveBeenCalled();
+    expect(interaction.editReply).toHaveBeenCalled();
   });
 
   it("removes the invoker's charNote from reserves when no input is provided", async () => {
@@ -749,10 +745,8 @@ describe("/removecharnote and /rc", () => {
     await removeCharNoteCommand.execute(interaction as never);
 
     expect(saveSignupSheet).not.toHaveBeenCalled();
-    expect(interaction.reply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        content: "You are not signed up or a reserve.",
-      }),
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      "You are not signed up or a reserve.",
     );
   });
 
@@ -797,10 +791,8 @@ describe("/removecharnote and /rc", () => {
     await removeCharNoteCommand.execute(interaction as never);
 
     expect(saveSignupSheet).not.toHaveBeenCalled();
-    expect(interaction.reply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        content: "These slot numbers do not exist: 99.",
-      }),
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      "These slot numbers do not exist: 99.",
     );
   });
 
@@ -882,10 +874,8 @@ describe("/tbc", () => {
     await tbcCommand.execute(interaction as never);
 
     expect(saveSignupSheet).not.toHaveBeenCalled();
-    expect(interaction.reply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        content: "You are not signed up or a reserve.",
-      }),
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      "You are not signed up or a reserve.",
     );
   });
 
@@ -915,10 +905,8 @@ describe("/tbc", () => {
     await tbcCommand.execute(interaction as never);
 
     expect(saveSignupSheet).not.toHaveBeenCalled();
-    expect(interaction.reply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        content: "These slot numbers do not exist: 99.",
-      }),
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      "These slot numbers do not exist: 99.",
     );
   });
 });
@@ -968,10 +956,8 @@ describe("/removetbc and /rtbc", () => {
     await removeTbcCommand.execute(interaction as never);
 
     expect(saveSignupSheet).not.toHaveBeenCalled();
-    expect(interaction.reply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        content: "You are not signed up or a reserve.",
-      }),
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      "You are not signed up or a reserve.",
     );
   });
 
@@ -1002,10 +988,8 @@ describe("/removetbc and /rtbc", () => {
     await removeTbcCommand.execute(interaction as never);
 
     expect(saveSignupSheet).not.toHaveBeenCalled();
-    expect(interaction.reply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        content: "These slot numbers do not exist: 99.",
-      }),
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      "These slot numbers do not exist: 99.",
     );
   });
 
@@ -1126,9 +1110,7 @@ describe("signup modal submissions for action buttons", () => {
     fields: {
       getTextInputValue: jest.fn((id: string) => fields[id] ?? ""),
     },
-    reply: jest.fn(),
-    followUp: jest.fn(),
-    deferred: false,
+    ...createInteractionResponses(),
     client: {
       users: {
         fetch: jest
@@ -1405,9 +1387,7 @@ describe("/swap", () => {
     channelId: "channel-1",
     guild: { id: "guild-1", name: "Guild 1", iconURL: () => null },
     user: { id: userId, displayName: "Invoker" },
-    reply: jest.fn(),
-    followUp: jest.fn(),
-    deferred: false,
+    ...createInteractionResponses(),
     options: {
       getString: jest.fn((name: string) => {
         if (name === "first") return first;
@@ -1453,11 +1433,8 @@ describe("/swap", () => {
     await swapCommand.execute(interaction as never);
 
     expect(saveSignupSheet).not.toHaveBeenCalled();
-    expect(interaction.reply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        content:
-          "You have multiple signups. Specify the second slot or reserve to swap.",
-      }),
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      "You have multiple signups. Specify the second slot or reserve to swap.",
     );
   });
 
@@ -1487,11 +1464,8 @@ describe("/swap", () => {
     await swapCommand.execute(interaction as never);
 
     expect(saveSignupSheet).not.toHaveBeenCalled();
-    expect(interaction.reply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        content:
-          "You have multiple slot signups. Specify which slot to move to reserves, e.g. `/swap first:1 second:reserve`.",
-      }),
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      "You have multiple slot signups. Specify which slot to move to reserves, e.g. `/swap first:1 second:reserve`.",
     );
   });
 
@@ -1634,6 +1608,118 @@ describe("/change roster and roster editing buttons", () => {
       }),
     );
   });
+
+  it("accepts an added empty slot in a roster message without saving the draft", async () => {
+    const sheet = buildSheet();
+    getSignupSheet.mockResolvedValue(sheet);
+    const interaction = {
+      guildId: "guild-1",
+      channelId: "channel-1",
+      user: { id: "user-1", displayName: "Invoker" },
+      options: {
+        getSubcommand: jest.fn().mockReturnValue("roster"),
+      },
+      reply: jest.fn(),
+    };
+    await changeCommand.execute(interaction as never);
+    const message = {
+      guildId: "guild-1",
+      channelId: "channel-1",
+      author: { id: "user-1", bot: false },
+      content:
+        "Party 1:\n01: Tank - Alice\n02: DPS - Bob\nParty 2:\n03: Healer -",
+      reply: jest.fn(),
+    };
+
+    await handleSignupRosterMessage(message as never);
+
+    const draft = pendingSetupDrafts.get("guild-1:channel-1");
+    expect(draft?.partySizes).toEqual([2, 1]);
+    expect(draft?.slots).toHaveLength(3);
+    expect(draft?.slots[2]).toMatchObject({
+      number: 3,
+      role: "Healer",
+      signupUserId: null,
+      signupDisplayName: null,
+      charNote: null,
+    });
+    expect(draft?.slots.map((slot) => slot.signupUserId)).toEqual([
+      "user-1",
+      "user-2",
+      null,
+    ]);
+    expect(message.reply).toHaveBeenCalledWith(
+      expect.objectContaining({ content: "Roster updated." }),
+    );
+    expect(saveSignupSheet).not.toHaveBeenCalled();
+    expect(sheet.slots).toHaveLength(2);
+  });
+
+  it.each([false, true])(
+    "warns only about names still missing Discord IDs after resolution (resolved=%s)",
+    async (resolved) => {
+      const sheet = buildSheet({
+        slots: [
+          {
+            number: 1,
+            role: "Tank",
+            signupUserId: null,
+            signupDisplayName: "Alice",
+            charNote: null,
+          },
+          {
+            number: 2,
+            role: "DPS",
+            signupUserId: null,
+            signupDisplayName: "Alice",
+            charNote: null,
+          },
+        ],
+      });
+      const key = "guild-1:channel-1";
+      pendingSetupDrafts.set(key, structuredClone(sheet));
+      pendingRosterUsers.set(key, "user-1");
+      const members = resolved
+        ? new Collection([
+            [
+              "alice-id",
+              {
+                id: "alice-id",
+                displayName: "Alice",
+                user: { username: "alice" },
+              },
+            ],
+          ])
+        : new Collection();
+      const message = {
+        guildId: "guild-1",
+        channelId: "channel-1",
+        guild: { members: { fetch: jest.fn(async () => members) } },
+        author: { id: "user-1", bot: false },
+        content: "Party 1:\n01: Tank - Alice\n02: DPS - Alice\n03: Healer -",
+        reply: jest.fn(),
+      };
+
+      await handleSignupRosterMessage(message as never);
+
+      expect(message.reply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: resolved
+            ? "Roster updated."
+            : "Roster updated.\nCould not link these names to Discord accounts: Alice. After saving, re-add these players with `/add` using Discord mentions to fix their signup links.",
+          allowedMentions: { parse: [] },
+        }),
+      );
+      expect(
+        pendingSetupDrafts.get(key)?.slots.map((slot) => slot.signupUserId),
+      ).toEqual([
+        resolved ? "alice-id" : null,
+        resolved ? "alice-id" : null,
+        null,
+      ]);
+      expect(saveSignupSheet).not.toHaveBeenCalled();
+    },
+  );
 
   it("rejects a party-header shrink that would drop an occupied slot", async () => {
     const sheet = buildSheet({
@@ -1949,12 +2035,10 @@ describe("/change roster and roster editing buttons", () => {
       channel: mockChannel,
       guild: { id: "guild-1", name: "Guild 1", iconURL: () => null },
       user: { id: "user-1", displayName: "Organizer" },
-      reply: jest.fn(),
-      followUp: jest.fn(),
-      fetchReply: jest
+      ...createInteractionResponses(),
+      editReply: jest
         .fn<() => Promise<{ id: string }>>()
         .mockResolvedValue({ id: "new-msg-456" }),
-      deferred: false,
       replied: false,
       options: {
         getString: jest.fn((name: string) =>
@@ -2112,9 +2196,7 @@ describe("/swaporganizer", () => {
       channelId: "channel-1",
       guild: { id: "guild-1", name: "Guild 1", iconURL: () => null },
       user: { id: "user-1", displayName: "Invoker" },
-      reply: jest.fn(),
-      followUp: jest.fn(),
-      deferred: false,
+      ...createInteractionResponses(),
       replied: false,
       options: {
         getUser: jest.fn((name: string) => (name === "user" ? newUser : null)),

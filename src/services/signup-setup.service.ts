@@ -640,6 +640,21 @@ export const handleSignupNoRosterChangesButton = async (
   await publish(interaction, sheet);
 };
 
+const formatRosterUpdateMessage = (sheet: SignupSheet): string => {
+  const unresolvedNames = [
+    ...new Set(
+      sheet.slots.flatMap((slot) =>
+        !slot.signupUserId && slot.signupDisplayName
+          ? [slot.signupDisplayName]
+          : [],
+      ),
+    ),
+  ];
+  return unresolvedNames.length
+    ? `Roster updated.\nCould not link these names to Discord accounts: ${unresolvedNames.join(", ")}. After saving, re-add these players with \`/add\` using Discord mentions to fix their signup links.`
+    : "Roster updated.";
+};
+
 /**
  * Handles the setup owner's next channel message as either edited roster text
  * (updates the pending draft only; publishing still requires Save Changes) or,
@@ -678,7 +693,8 @@ export const handleSignupRosterMessage = async (
     sheet.slots = parsedRoster.slots;
     if (parsedRoster.partySizes) sheet.partySizes = parsedRoster.partySizes;
     await message.reply({
-      content: "Roster updated.",
+      content: formatRosterUpdateMessage(sheet),
+      allowedMentions: { parse: [] },
       components: [buildSetupPromptButtons()],
     });
     return;

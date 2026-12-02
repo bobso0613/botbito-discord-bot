@@ -29,6 +29,7 @@ const {
   resolveTargetUser,
   sendActionNotices,
   sendReplacementNotices,
+  update,
 } = await import("./signup-actions.service.js");
 
 const createSheet = (): SignupSheet => ({
@@ -52,6 +53,64 @@ const createSheet = (): SignupSheet => ({
 describe("signup actions service", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it.each([
+    { deferred: false, replied: false },
+    { deferred: true, replied: false },
+    { deferred: false, replied: true },
+  ])(
+    "acknowledges before mutation for deferred=$deferred, replied=$replied",
+    async (state) => {
+      const events: string[] = [];
+      const sheet = createSheet();
+      const interaction = {
+        ...state,
+        guildId: "guild-id",
+        channelId: "channel-id",
+        deferReply: jest.fn(async () => {
+          events.push("defer");
+          interaction.deferred = true;
+        }),
+        editReply: jest.fn(async () => {
+          events.push("edit");
+        }),
+        reply: jest.fn(),
+      };
+      mutateSignupSheet.mockImplementationOnce(async () => {
+        events.push("mutate");
+        return { sheet, error: null };
+      });
+
+      await expect(update(interaction as never, () => null)).resolves.toBe(
+        sheet,
+      );
+
+      expect(events).toEqual(
+        state.deferred || state.replied
+          ? ["mutate", "edit"]
+          : ["defer", "mutate", "edit"],
+      );
+      expect(interaction.reply).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not mutate when acknowledgement fails", async () => {
+    const error = Object.assign(new Error("Unknown interaction"), {
+      code: 10062,
+    });
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      deferred: false,
+      replied: false,
+      deferReply: jest.fn(async () => {
+        throw error;
+      }),
+    };
+
+    await expect(update(interaction as never, () => null)).rejects.toBe(error);
+    expect(mutateSignupSheet).not.toHaveBeenCalled();
   });
 
   it.each([

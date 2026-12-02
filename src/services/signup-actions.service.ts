@@ -288,6 +288,9 @@ export const update = async (
     await replyMissing(interaction);
     return null;
   }
+  if (!interaction.deferred && !interaction.replied) {
+    await interaction.deferReply();
+  }
   const { sheet, error } = await mutateSignupSheet(
     interaction.guildId,
     interaction.channelId,

@@ -3,6 +3,7 @@ import { MessageFlags } from "discord.js";
 import type { ChatInputCommandInteraction } from "discord.js";
 import {
   getInteractionContext,
+  isUnknownInteractionError,
   replyWithFailureMessage,
 } from "./interaction-context.js";
 import { logger } from "./logger.js";
@@ -28,6 +29,43 @@ describe("replyWithFailureMessage", () => {
   afterEach(() => {
     jest.restoreAllMocks();
   });
+
+  test.each([false, true])(
+    "warns without retrying when the error response expires (deferred=%s)",
+    async (deferred) => {
+      const error = Object.assign(new Error("Unknown interaction"), {
+        code: 10062,
+      });
+      const send = jest.fn(async () => {
+        throw error;
+      });
+      const logWarning = jest
+        .spyOn(logger, "warn")
+        .mockImplementation(() => undefined);
+      const logError = jest
+        .spyOn(logger, "error")
+        .mockImplementation(() => undefined);
+
+      await expect(
+        replyWithFailureMessage(
+          {
+            id: "interaction-id",
+            deferred,
+            replied: false,
+            reply: send,
+            editReply: send,
+          } as never,
+          "Command failed",
+        ),
+      ).resolves.toBeUndefined();
+
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(logWarning).toHaveBeenCalledWith(
+        "Interaction expired while sending error response: interactionId=interaction-id",
+      );
+      expect(logError).not.toHaveBeenCalled();
+    },
+  );
 
   test.each([
     { deferred: false, replied: false, method: "reply" },
@@ -80,6 +118,24 @@ describe("replyWithFailureMessage", () => {
       );
     },
   );
+});
+
+describe("isUnknownInteractionError", () => {
+  test.each([
+    {
+      error: Object.assign(new Error("Unknown interaction"), { code: 10062 }),
+      expected: true,
+    },
+    { error: { code: 10062 }, expected: true },
+    { error: { code: 40060 }, expected: false },
+    { error: { code: "10062" }, expected: false },
+    { error: new Error("Unknown interaction"), expected: false },
+    { error: null, expected: false },
+    { error: undefined, expected: false },
+    { error: "Unknown interaction", expected: false },
+  ])("classifies $error as $expected", ({ error, expected }) => {
+    expect(isUnknownInteractionError(error)).toBe(expected);
+  });
 });
 
 describe("getInteractionContext", () => {

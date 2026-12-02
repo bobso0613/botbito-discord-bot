@@ -71,7 +71,10 @@ import {
 import { DISCORD_SETTINGS } from "./config/discord-settings.js";
 import { logger } from "./utils/logger.js";
 import { createUncaughtDiscordWebSocketErrorHandler } from "./utils/discord-websocket-error.js";
-import { replyWithFailureMessage } from "./utils/interaction-context.js";
+import {
+  isUnknownInteractionError,
+  replyWithFailureMessage,
+} from "./utils/interaction-context.js";
 
 const token = process.env.DISCORD_TOKEN;
 const clientId = process.env.DISCORD_CLIENT_ID;
@@ -337,6 +340,12 @@ const handleChatInputCommandInteraction = async (
       `command=/${interaction.commandName} status=success guildId=${interaction.guildId ?? "direct-message"} userId=${interaction.user.id} ${getCommandLogContext(interaction)}`,
     );
   } catch (error) {
+    if (isUnknownInteractionError(error)) {
+      logger.warn(
+        `command=/${interaction.commandName} status=expired interactionId=${interaction.id} guildId=${interaction.guildId ?? "direct-message"} userId=${interaction.user.id}`,
+      );
+      return;
+    }
     logger.error(
       `command=/${interaction.commandName} status=fail guildId=${interaction.guildId ?? "direct-message"} userId=${interaction.user.id} ${getCommandLogContext(interaction)}`,
       error,

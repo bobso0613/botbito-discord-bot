@@ -273,7 +273,7 @@ const parseRosterSlot = (
     role,
     signupUserId:
       existingSlotName === signupDisplayName
-        ? existingSlot.signupUserId
+        ? (existingSlot?.signupUserId ?? null)
         : (userIdsByDisplayName.get(signupDisplayName ?? "") ?? null),
     signupDisplayName,
     charNote: parsedSignup.charNote,
