@@ -126,7 +126,8 @@ const repairHistoryEntry = async (
   findExistingThread: FindExistingThread,
 ): Promise<void> => {
   const saved = history[key]!;
-  if (saved.threadId && saved.contents) return;
+  if (saved.threadId && saved.contents && saved.removal?.sheets !== "confirmed")
+    return;
   const recovered = await findExistingThread(key, saved.threadId ?? undefined);
   if (!recovered) {
     if (saved.threadId) history[key] = { threadId: null };
@@ -236,11 +237,20 @@ export const exportSignupRun = async (
   overlappingRunKeys: readonly string[] = [],
   metadata: Pick<
     SignupExportHistoryEntry,
-    "sheetsSync" | "organizerId" | "organizerName" | "organizerAvatarUrl"
+    | "sheetsSync"
+    | "organizerId"
+    | "organizerName"
+    | "organizerAvatarUrl"
+    | "signupChannelId"
   > = {},
 ): Promise<SignupExportResult> => {
-  const { sheetsSync, organizerId, organizerName, organizerAvatarUrl } =
-    metadata;
+  const {
+    sheetsSync,
+    organizerId,
+    organizerName,
+    organizerAvatarUrl,
+    signupChannelId,
+  } = metadata;
   const organizerMetadata = {
     ...(organizerId && { organizerId }),
     ...(organizerName && { organizerName }),
@@ -248,6 +258,7 @@ export const exportSignupRun = async (
   };
   const entryMetadata = {
     ...organizerMetadata,
+    ...(signupChannelId && { signupChannelId }),
     ...(contents && {
       contents,
       participantUserIds:
@@ -408,6 +419,9 @@ export const getSignupExportFinalization = async (
       throw new Error(
         "The export history is ambiguous; contact an administrator before editing this payout.",
       );
+    }
+    if (matches[0]?.removal) {
+      throw new Error("This payout is being removed; edits are disabled.");
     }
     return matches[0]?.shareFinalization;
   });

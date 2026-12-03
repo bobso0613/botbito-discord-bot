@@ -9,6 +9,7 @@ import { payoutCommand } from "./payout.command.js";
 import { payoutSummaryCommand } from "./payout-summary.command.js";
 import { statsCommand } from "./stats.command.js";
 import { setShareStatusCommand } from "./share-status.command.js";
+import { removeExportCommand } from "./remove-export.command.js";
 import {
   changeShareParticipantsCommand,
   changeShareVendorCommand,
@@ -25,6 +26,7 @@ export const commands: Command[] = [
   changeShareVendorCommand,
   changeShareParticipantsCommand,
   resyncExportCommand,
+  removeExportCommand,
   setShareStatusCommand,
   guildSchedCommand,
   mySchedCommand,

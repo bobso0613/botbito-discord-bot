@@ -53,6 +53,7 @@ const {
   getCurrentlyVendingThreads,
   getSignupExportFinalization,
   getSignupExportOrganizerId,
+  withSignupExportHistory,
 } = await import("./signup-export.service.js");
 const { sendExport } = await import("./signup-export-forum.service.js");
 const { buildExportIdentifier, getExportRunKey } =
@@ -375,6 +376,77 @@ describe("signup export history", () => {
     ).resolves.toEqual({ created: true, threadId: "replacement" });
     expect(find.mock.calls).toEqual([["run", "deleted"], ["run"]]);
     expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows re-export after a removed thread remains in history with saved roster contents", async () => {
+    const path = resolve(
+      process.cwd(),
+      "private",
+      "signup-exports",
+      "guild.json",
+    );
+    files.set(
+      path,
+      JSON.stringify({
+        run: {
+          threadId: "deleted",
+          contents: ["roster"],
+          removal: { sheets: "confirmed" },
+        },
+      }),
+    );
+    const find = jest.fn(async () => null);
+    const create = jest.fn(async () => "replacement");
+    await expect(
+      exportSignupRun("guild", "run", create, find),
+    ).resolves.toEqual({ created: true, threadId: "replacement" });
+    expect(find).toHaveBeenCalledWith("run", "deleted");
+    expect(JSON.parse(files.get(path)!).run.threadId).toBe("replacement");
+  });
+
+  it("creates a fresh export after successful removal clears its history", async () => {
+    const create = jest.fn(async () => "original");
+    await exportSignupRun("guild", "run", create, async () => null, ["roster"]);
+    await withSignupExportHistory(
+      "guild",
+      "original",
+      async (_entry, save, history) => {
+        delete history.run;
+        await save();
+      },
+    );
+    const replacement = jest.fn(async () => "replacement");
+    await expect(
+      exportSignupRun("guild", "run", replacement, async () => null, [
+        "roster",
+      ]),
+    ).resolves.toEqual({ created: true, threadId: "replacement" });
+    expect(replacement).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not re-export a confirmed removal while the original thread still exists", async () => {
+    const path = resolve(
+      process.cwd(),
+      "private",
+      "signup-exports",
+      "guild.json",
+    );
+    files.set(
+      path,
+      JSON.stringify({
+        run: {
+          threadId: "existing",
+          contents: ["roster"],
+          removal: { sheets: "confirmed" },
+        },
+      }),
+    );
+    const find = jest.fn(async () => "existing");
+    const create = jest.fn(async () => "duplicate");
+    await expect(
+      exportSignupRun("guild", "run", create, find),
+    ).resolves.toEqual({ created: false, threadId: "existing" });
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("lists only participating exports whose current thread title is still vending with shares", async () => {

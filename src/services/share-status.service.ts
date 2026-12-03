@@ -410,6 +410,9 @@ const validateFinalizationEntry = (
   guildId: string,
   starterContent: string,
 ): string => {
+  if (entry.removal) {
+    throw new Error("This payout is being removed; finalization is disabled.");
+  }
   const snapshot = entry.sheetsSync;
   if (!snapshot) {
     throw new Error(

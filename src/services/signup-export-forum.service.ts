@@ -260,6 +260,7 @@ export const sendExport = async (
           organizerId: userId,
           organizerName: sheet.organizerName,
           organizerAvatarUrl: sheet.organizerAvatarUrl,
+          signupChannelId: sheet.channelId,
         },
       );
     } catch (error) {

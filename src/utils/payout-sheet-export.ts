@@ -2087,6 +2087,45 @@ export const getPayoutFinalizationColumnName = (
   return name;
 };
 
+export const assertPayoutExportPending = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  worksheet: string,
+  identifier: string,
+): void => {
+  const { grid, column } = resolveFinalizationColumn(
+    spreadsheet,
+    worksheet,
+    identifier,
+  );
+  let pending = false;
+  for (const row of grid.slice(9)) {
+    const cell = row[column];
+    if (!cell) continue;
+    if (hasPendingColor(cell)) {
+      pending = true;
+      continue;
+    }
+    const hasValue = [cell.userEnteredValue, cell.effectiveValue].some(
+      (value) =>
+        Object.values(value ?? {}).some((item) => item != null && item !== ""),
+    );
+    const color =
+      cell.effectiveFormat?.backgroundColorStyle?.rgbColor ??
+      cell.effectiveFormat?.backgroundColor ??
+      cell.userEnteredFormat?.backgroundColor;
+    if (hasValue || (color && !hasEmptyShareColor(cell))) {
+      throw new Error(
+        "Only pending exports with purple shares can be removed; this column contains processed or non-purple shares.",
+      );
+    }
+  }
+  if (!pending) {
+    throw new Error(
+      "Only pending exports with purple shares can be removed; no purple participant cells were found.",
+    );
+  }
+};
+
 /** Confirms neither managed identity remains after deleting a run column. */
 export const assertPayoutFinalizationColumnRemoved = (
   spreadsheet: sheets_v4.Schema$Spreadsheet,
@@ -2117,6 +2156,20 @@ export const assertPayoutFinalizationColumnRemoved = (
     );
   }
 };
+
+export const hasPayoutExportMarker = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  identifier: string,
+): boolean =>
+  (spreadsheet.sheets ?? []).some(
+    (sheet) =>
+      (sheet.developerMetadata ?? []).some(
+        (entry) =>
+          entry.metadataKey === PAYOUT_EXPORT_METADATA_KEY &&
+          entry.metadataValue === identifier,
+      ) ||
+      (sheetGrid(sheet)[4] ?? []).some((cell) => cell?.note === identifier),
+  );
 
 /** Indicates that a formula-backed payout amount has not produced a numeric result yet. */
 export class PayoutFinalizationAmountsNotReadyError extends Error {

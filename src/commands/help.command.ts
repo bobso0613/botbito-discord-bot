@@ -21,6 +21,7 @@ const CATEGORY_BY_COMMAND_NAME: Record<string, string> = {
   "/changesharevendor": "Payout",
   "/changeshareparticipants": "Payout",
   "/resyncexport": "Payout",
+  "/removeexport": "Payout",
   "/set share status": "Payout",
   "/set notification setting": "Info",
   "/export": "Payout",

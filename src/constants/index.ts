@@ -618,6 +618,14 @@ export const COMMAND_GUIDE: ReadonlyArray<{
     ],
   },
   {
+    name: "/removeexport",
+    summary:
+      "Permanently remove a pending payout export and its linked column.",
+    description:
+      "In a bot-generated payout thread, the original organizer or a member with Manage Server can permanently remove the thread and its exact Export ID column, regardless of formulas, only while its participant shares are pending purple. Finalized, mixed-color, or unlinked exports cannot be removed. A private Yes/No confirmation is required. The invoker and payout contact receive DMs, and the signup channel is notified when available. Uncertain Sheets results require manual review.",
+    emoji: "🗑️",
+  },
+  {
     name: "/set share status",
     summary: "Finalize a payout run as ready, no share, or cancelled.",
     description:

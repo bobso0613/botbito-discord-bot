@@ -156,6 +156,16 @@ describe("help command", () => {
       ],
     },
     {
+      command: "/removeexport",
+      expected: [
+        "Manage Server",
+        "Export ID",
+        "regardless of formulas",
+        "Yes/No",
+        "DMs",
+      ],
+    },
+    {
       command: "/set share status",
       expected: [
         "Ready for distribution",

@@ -12,8 +12,10 @@ import type {
 } from "../types/payout-sheet-export.js";
 import {
   assertPayoutFinalizationShareColors,
+  assertPayoutExportPending,
   assertPayoutFinalizationColumnRemoved,
   getPayoutFinalizationColumnName,
+  hasPayoutExportMarker,
   isPayoutSnapshotApplied,
   PayoutFinalizationAmountsNotReadyError,
   readPayoutFinalizationShareAmounts,
@@ -51,6 +53,7 @@ interface UncertainWrite {
 }
 
 const uncertainWrites = new Map<string, UncertainWrite>();
+const uncertainRemovals = new Set<string>();
 const READY_AMOUNT_READ_ATTEMPTS = 8;
 const READY_AMOUNT_READ_INTERVAL_MS = 2_000;
 
@@ -138,7 +141,14 @@ export const queuePayoutSheetOperation = <Result>(
 ): Promise<Result> => {
   const key = spreadsheetQueueKey();
   const previous = spreadsheetQueues.get(key) ?? Promise.resolve();
-  const operation = previous.then(action);
+  const operation = previous.then(() => {
+    if (uncertainRemovals.has(key)) {
+      throw new Error(
+        "A payout removal has an uncertain Sheets outcome; inspect the spreadsheet and restart the bot after resolving it.",
+      );
+    }
+    return action();
+  });
   spreadsheetQueues.set(
     key,
     operation.then(
@@ -559,6 +569,44 @@ export const finalizePayoutExport = async (
   }
 };
 
+export const removePayoutExportColumn = async (
+  worksheet: string,
+  identifier: string,
+): Promise<void> => {
+  let writeAttempted = false;
+  try {
+    if (uncertainWrites.has(spreadsheetQueueKey())) {
+      throw new Error(
+        "A previous Google Sheets write has an uncertain outcome; resolve it before removing this export.",
+      );
+    }
+    const spreadsheet = await readPayoutSpreadsheet(worksheet, true);
+    if (!hasPayoutExportMarker(spreadsheet, identifier)) {
+      throw new Error(
+        "The Export ID column is missing; its pending status cannot be verified.",
+      );
+    }
+    assertPayoutExportPending(spreadsheet, worksheet, identifier);
+    const requests = planPayoutSheetFinalization(
+      spreadsheet,
+      worksheet,
+      identifier,
+      "cancelled",
+    );
+    writeAttempted = true;
+    await writePayoutSpreadsheet(requests);
+    assertPayoutFinalizationColumnRemoved(
+      await readPayoutSpreadsheet(worksheet, true),
+      worksheet,
+      identifier,
+    );
+  } catch (error) {
+    if (!writeAttempted) throw new PayoutSheetNoWriteAttemptError(error);
+    uncertainRemovals.add(spreadsheetQueueKey());
+    throw error;
+  }
+};
+
 const recoverPayoutColumn = async (
   worksheet: string,
   snapshot: PayoutSheetSnapshot,
@@ -626,7 +674,7 @@ const synchronizeEntry = async (
   edit?: PayoutSheetEdit,
   recovery?: { identifier: string; column?: string },
 ): Promise<string> => {
-  if (entry.shareFinalization) {
+  if (entry.shareFinalization || entry.removal) {
     throw new Error(
       "This payout is being finalized or has already been finalized; Sheets sync is disabled.",
     );

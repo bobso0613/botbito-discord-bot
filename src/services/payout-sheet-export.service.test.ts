@@ -53,6 +53,7 @@ jest.unstable_mockModule("./signup-export.service.js", () => ({
 }));
 const {
   finalizePayoutExport,
+  removePayoutExportColumn,
   PayoutSheetNoWriteAttemptError,
   queuePayoutSheetOperation,
   syncPayoutExport,
@@ -453,8 +454,12 @@ describe("payout Sheets synchronization", () => {
   it("finalizes by exact metadata and never retries an uncertain status write", async () => {
     const managedSnapshot = snapshot();
     managedSnapshot.status = "synced";
+    const linkedSheet = grid(true);
+    linkedSheet.sheets![0]!.data![0]!.rowData![9]!.values![6] = {
+      userEnteredValue: { formulaValue: "=SOME_CUSTOM_FORMULA()" },
+    };
     readPayoutSpreadsheet
-      .mockResolvedValueOnce(grid(true))
+      .mockResolvedValueOnce(linkedSheet)
       .mockResolvedValueOnce(grid(false));
 
     await finalizePayoutExport(
@@ -502,6 +507,96 @@ describe("payout Sheets synchronization", () => {
       ),
     ).rejects.toThrow("uncertain outcome");
     expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(writesBeforeRetry);
+  });
+
+  it("removes only the identified column regardless of its formulas", async () => {
+    const linked = grid(true);
+    linked.sheets![0]!.data![0]!.rowData![9]!.values![6] = {
+      ...buildPendingShareCell(6, 1),
+      userEnteredValue: { formulaValue: "=CUSTOM()" },
+    };
+    readPayoutSpreadsheet
+      .mockResolvedValueOnce(linked)
+      .mockResolvedValueOnce(grid(false));
+    await removePayoutExportColumn("FSN 2026", "one");
+    expect(writePayoutSpreadsheet).toHaveBeenCalledWith([
+      {
+        deleteDimension: {
+          range: {
+            sheetId: 1,
+            dimension: "COLUMNS",
+            startIndex: 6,
+            endIndex: 7,
+          },
+        },
+      },
+    ]);
+  });
+
+  it("leaves unmarked columns untouched and rejects ambiguous markers", async () => {
+    await expect(removePayoutExportColumn("FSN 2026", "one")).rejects.toThrow(
+      "pending status cannot be verified",
+    );
+    expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+    const linked = grid(true);
+    const metadata = linked.sheets![0]!.developerMetadata!;
+    metadata.push({
+      ...metadata[0],
+      location: {
+        dimensionRange: {
+          sheetId: 1,
+          dimension: "COLUMNS",
+          startIndex: 5,
+          endIndex: 6,
+        },
+      },
+    });
+    readPayoutSpreadsheet.mockResolvedValueOnce(linked);
+    await expect(
+      removePayoutExportColumn("FSN 2026", "one"),
+    ).rejects.toBeInstanceOf(PayoutSheetNoWriteAttemptError);
+    expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["ready", READY_SHARE_COLOR],
+    ["distributed", NO_SHARE_COLOR],
+  ])(
+    "rejects %s and mixed processed shares before any write",
+    async (_status, color) => {
+      const linked = grid(true);
+      const rows = linked.sheets![0]!.data![0]!.rowData!;
+      rows[10]!.values![6] = {
+        userEnteredValue: { formulaValue: "=CUSTOM()" },
+        effectiveFormat: { backgroundColor: color },
+      };
+      readPayoutSpreadsheet.mockResolvedValue(linked);
+      await expect(removePayoutExportColumn("FSN 2026", "one")).rejects.toThrow(
+        "non-purple shares",
+      );
+      expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects an export with no purple participant cells", async () => {
+    const linked = grid(true);
+    linked.sheets![0]!.data![0]!.rowData![9]!.values![6] = {};
+    readPayoutSpreadsheet.mockResolvedValue(linked);
+    await expect(removePayoutExportColumn("FSN 2026", "one")).rejects.toThrow(
+      "no purple participant cells",
+    );
+    expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+  });
+
+  it("does not claim removal when the marker remains after a write", async () => {
+    readPayoutSpreadsheet.mockResolvedValue(grid(true));
+    await expect(removePayoutExportColumn("FSN 2026", "one")).rejects.toThrow(
+      "still present",
+    );
+    expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(1);
+    await expect(
+      queuePayoutSheetOperation(async () => undefined),
+    ).rejects.toThrow("uncertain Sheets outcome");
   });
 
   it("marks validation failures before the first Sheets write as safe to retry", async () => {

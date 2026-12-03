@@ -8,6 +8,8 @@
 
 `/resyncexport` retries the managed Sheets sync from a payout thread. For a manually prepared, unlinked run, specify its actual column with `column` so the bot can validate and link it; see [Payouts and Sheets](payouts.md) for requirements.
 
+`/removeexport` permanently removes a pending payout thread and its purple Export ID-linked Sheets column after a private confirmation. See [Payouts and Sheets](payouts.md) for permissions and recovery details.
+
 `/help` ℹ️ requires a `command` autocomplete parameter. Start typing a command name to find a match; selecting it displays a private guide with that command's description and parameters. Suggestions come from the same command list used to power the guide, so new entries appear automatically. The "Help" button on guild schedule output still shows the full guide grouped by category.
 
 `/payout` 💰 displays the command user's Pending, Share Ready, and Distributed balances in zeny (`z`), followed by **🛒Currently Vending** below Distributed. It is available in every channel of configured payout guilds. The optional `sendprivately` parameter sends the response ephemerally; it is public by default. The **My Payout Status** button shows the same information privately.
