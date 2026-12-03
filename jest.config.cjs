@@ -21,6 +21,7 @@ module.exports = {
     "src/commands/payout.command.ts",
     "src/commands/payout-summary.command.ts",
     "src/commands/payout-thread.command.ts",
+    "src/commands/remove-export.command.ts",
     "src/commands/stats.command.ts",
     "src/commands/share-status.command.ts",
     "src/scripts/migrate-signup-exports.ts",

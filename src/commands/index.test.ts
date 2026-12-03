@@ -8,6 +8,8 @@ describe("command registry", () => {
       expect.arrayContaining([
         "guildsetting",
         "export",
+        "resyncexport",
+        "removeexport",
         "set",
         "payout",
         "payoutsummary",

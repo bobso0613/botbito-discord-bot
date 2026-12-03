@@ -213,13 +213,32 @@ const removeExport = async (
         );
         await removeLinkedColumn(entry, save, worksheet, identifier);
         const threadName = thread.name;
-        await thread.delete(`Export removed by ${interaction.user.id}`);
         delete history[historyKey];
         let historySaveFailed = false;
         try {
           await save();
         } catch {
           historySaveFailed = true;
+        }
+        try {
+          await interaction.editReply({
+            content: historySaveFailed
+              ? `Removed the Export ID column for **${escapeMarkdown(threadName)}**, but export history cleanup failed; an administrator should check it. The payout thread will now be deleted.`
+              : `Removed the Export ID column for **${escapeMarkdown(threadName)}**. The payout thread will now be deleted.`,
+            components: [],
+            allowedMentions: { parse: [] },
+          });
+          await thread.delete(`Export removed by ${interaction.user.id}`);
+        } catch (error) {
+          history[historyKey] = entry;
+          try {
+            await save();
+          } catch {
+            throw new Error(
+              `${errorMessage(error)}; export history could not be restored; an administrator should check it.`,
+            );
+          }
+          throw error;
         }
         return { threadName, signupChannelId, historySaveFailed };
       },

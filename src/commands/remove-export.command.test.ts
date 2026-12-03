@@ -133,6 +133,18 @@ describe("/removeexport", () => {
     );
     expect(removeColumn).toHaveBeenCalledWith("Payout", identifier);
     expect(test.removeThread).toHaveBeenCalled();
+    expect(test.editReply).toHaveBeenLastCalledWith({
+      content:
+        "Removed the Export ID column for **Test run**. The payout thread will now be deleted.",
+      components: [],
+      allowedMentions: { parse: [] },
+    });
+    expect(test.editReply.mock.invocationCallOrder.at(-1)).toBeLessThan(
+      test.removeThread.mock.invocationCallOrder[0]!,
+    );
+    expect(test.removeThread.mock.invocationCallOrder[0]).toBeLessThan(
+      test.invokerSend.mock.invocationCallOrder[0]!,
+    );
     expect(history[key]).toBeUndefined();
     for (const send of [test.invokerSend, test.contactSend, test.channelSend]) {
       expect(send).toHaveBeenCalledWith(
@@ -177,6 +189,22 @@ describe("/removeexport", () => {
     expect(removeColumn).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["manual", "in-progress"] as const)(
+    "refuses removal when the Sheets outcome is %s",
+    async (status) => {
+      entry.removal = { sheets: status };
+      const test = harness();
+      await removeExportCommand.execute(test.interaction as never);
+      expect(removeColumn).not.toHaveBeenCalled();
+      expect(test.removeThread).not.toHaveBeenCalled();
+      expect(test.editReply).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining("uncertain Sheets outcome"),
+        }),
+      );
+    },
+  );
+
   it("allows retry after preflight failure or a failed thread deletion", async () => {
     const first = harness();
     removeColumn.mockRejectedValueOnce(new NoWriteError("preflight"));
@@ -186,6 +214,12 @@ describe("/removeexport", () => {
     second.removeThread.mockRejectedValueOnce(new Error("missing permission"));
     await removeExportCommand.execute(second.interaction as never);
     expect(entry.removal?.sheets).toBe("confirmed");
+    expect(history[key]).toBe(entry);
+    expect(second.editReply).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining("missing permission"),
+      }),
+    );
     const third = harness();
     await removeExportCommand.execute(third.interaction as never);
     expect(removeColumn).toHaveBeenCalledTimes(2);
@@ -215,7 +249,7 @@ describe("/removeexport", () => {
     },
   );
 
-  it("still attempts notifications if history cleanup fails after thread deletion", async () => {
+  it("warns before deleting the thread if history cleanup fails", async () => {
     save
       .mockResolvedValueOnce()
       .mockResolvedValueOnce()
@@ -223,11 +257,69 @@ describe("/removeexport", () => {
     const test = harness();
     await removeExportCommand.execute(test.interaction as never);
     expect(test.removeThread).toHaveBeenCalled();
+    expect(test.editReply).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining("history cleanup failed"),
+        allowedMentions: { parse: [] },
+      }),
+    );
+    expect(test.editReply.mock.invocationCallOrder.at(-1)).toBeLessThan(
+      test.removeThread.mock.invocationCallOrder[0]!,
+    );
     expect(test.contactSend).toHaveBeenCalled();
     expect(test.channelSend).toHaveBeenCalled();
     expect(test.invokerSend).toHaveBeenCalledWith(
       expect.objectContaining({
         content: expect.stringContaining("history cleanup failed"),
+      }),
+    );
+  });
+
+  it("restores history and keeps the thread if the final reply fails", async () => {
+    const test = harness();
+    test.editReply
+      .mockResolvedValueOnce(test.prompt)
+      .mockResolvedValueOnce(test.prompt)
+      .mockRejectedValueOnce(new Error("reply failed"));
+    await removeExportCommand.execute(test.interaction as never);
+    expect(test.removeThread).not.toHaveBeenCalled();
+    expect(history[key]).toBe(entry);
+    expect(save).toHaveBeenCalledTimes(4);
+    expect(test.editReply).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining("reply failed"),
+      }),
+    );
+  });
+
+  it("reports a failed history restoration after thread deletion fails", async () => {
+    save
+      .mockResolvedValueOnce()
+      .mockResolvedValueOnce()
+      .mockResolvedValueOnce()
+      .mockRejectedValueOnce(new Error("disk"));
+    const test = harness();
+    test.removeThread.mockRejectedValueOnce(new Error("missing permission"));
+    await removeExportCommand.execute(test.interaction as never);
+    expect(test.editReply).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining(
+          "export history could not be restored",
+        ),
+        allowedMentions: { parse: [] },
+      }),
+    );
+    expect(test.invokerSend).not.toHaveBeenCalled();
+  });
+
+  it("escapes the thread name and suppresses mentions in the confirmation", async () => {
+    const test = harness();
+    test.interaction.channel.name = "**<@everyone>**";
+    await removeExportCommand.execute(test.interaction as never);
+    expect(test.editReply).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining("\\*\\*<@everyone>\\*\\*"),
+        allowedMentions: { parse: [] },
       }),
     );
   });
@@ -249,6 +341,25 @@ describe("/removeexport", () => {
       "signup",
     );
     expect(test.channelSend).toHaveBeenCalled();
+  });
+
+  it("confirms removal even when DMs and the signup channel are unavailable", async () => {
+    delete entry.signupChannelId;
+    const test = harness();
+    test.invokerSend.mockRejectedValue(new Error("DMs closed"));
+    await removeExportCommand.execute(test.interaction as never);
+    expect(test.editReply).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining("Export ID column"),
+        allowedMentions: { parse: [] },
+      }),
+    );
+    expect(test.removeThread).toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "original signup channel could not be identified",
+      ),
+    );
   });
 
   it("reports failed notifications to the invoker without undoing removal", async () => {

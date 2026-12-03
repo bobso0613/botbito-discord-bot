@@ -313,6 +313,7 @@ describe("help command", () => {
     expect(payout?.value).toContain("/changesharevendor");
     expect(payout?.value).toContain("/changeshareparticipants");
     expect(payout?.value).toContain("/resyncexport");
+    expect(payout?.value).toContain("/removeexport");
     for (const field of embeds[0]?.data.fields ?? []) {
       expect(field.value.length).toBeLessThanOrEqual(1024);
     }
