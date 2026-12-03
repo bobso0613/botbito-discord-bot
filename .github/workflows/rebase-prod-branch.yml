@@ -1,0 +1,43 @@
+name: Rebase production branch
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rebase-release-prod-branch
+  cancel-in-progress: false
+
+jobs:
+  rebase-production-branch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out production branch history
+        uses: actions/checkout@v4
+        with:
+          ref: release/prod-branch
+          fetch-depth: 0
+
+      - name: Rebase onto main when behind
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git fetch origin \
+            refs/heads/main:refs/remotes/origin/main \
+            refs/heads/release/prod-branch:refs/remotes/origin/release/prod-branch
+          git checkout -B release/prod-branch origin/release/prod-branch
+
+          if git merge-base --is-ancestor origin/main HEAD; then
+            echo "Production branch is not behind main."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rebase origin/main
+          git push --force-with-lease origin HEAD:refs/heads/release/prod-branch
