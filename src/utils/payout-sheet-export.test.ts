@@ -1567,9 +1567,10 @@ describe("payout sheet export planning", () => {
       "duplicate",
       (spreadsheet: sheets_v4.Schema$Spreadsheet) => {
         const marker = spreadsheet.sheets![0]!.developerMetadata![0]!;
-        spreadsheet.sheets![0]!.developerMetadata!.push(
-          structuredClone(marker),
-        );
+        const duplicate = structuredClone(marker);
+        duplicate.location!.dimensionRange!.startIndex = 5;
+        duplicate.location!.dimensionRange!.endIndex = 6;
+        spreadsheet.sheets![0]!.developerMetadata!.push(duplicate);
       },
       "Duplicate",
     ],
@@ -1621,6 +1622,43 @@ describe("payout sheet export planning", () => {
         "ready",
       ),
     ).toThrow(message as string);
+  });
+
+  it("accepts duplicate Export ID markers only when they identify the same column", () => {
+    const spreadsheet = buildSpreadsheet();
+    const snapshot = buildSnapshot();
+    linkColumn(spreadsheet, snapshot);
+    const sheet = spreadsheet.sheets![0]!;
+    sheet.developerMetadata!.push(
+      structuredClone(sheet.developerMetadata![0]!),
+    );
+    sheet.data![0]!.rowData![9]!.values![6] = buildPendingShareCell(6, 1);
+
+    expect(
+      getPayoutFinalizationColumnName(
+        spreadsheet,
+        "FSN 2026",
+        snapshot.identifier,
+      ),
+    ).toBe("Previous run");
+    expect(
+      isPayoutSnapshotApplied(spreadsheet, "FSN 2026", {
+        ...snapshot,
+        vendor: "",
+      }),
+    ).toBe(true);
+    sheet.developerMetadata![1]!.location!.dimensionRange!.startIndex = 5;
+    sheet.developerMetadata![1]!.location!.dimensionRange!.endIndex = 6;
+    expect(() =>
+      isPayoutSnapshotApplied(spreadsheet, "FSN 2026", snapshot),
+    ).toThrow("Duplicate Export ID metadata");
+    expect(() =>
+      getPayoutFinalizationColumnName(
+        spreadsheet,
+        "FSN 2026",
+        snapshot.identifier,
+      ),
+    ).toThrow("Duplicate Export ID metadata");
   });
 
   it("updates only the linked vendor cell and never guesses a legacy column", () => {

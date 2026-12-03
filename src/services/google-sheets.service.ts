@@ -77,6 +77,25 @@ export const readSheetValues = async (
 export const readCombinedPayoutSheetRows = async (): Promise<SheetRow[]> =>
   readSheetValues(COMBINED_PAYOUT_SHEET_RANGE);
 
+const collectSheetMetadata = (sheet: sheets_v4.Schema$Sheet): void => {
+  const metadata = [...(sheet.developerMetadata ?? [])];
+  const seenIds = new Set(
+    metadata.flatMap((entry) =>
+      entry.metadataId == null ? [] : [entry.metadataId],
+    ),
+  );
+  for (const block of sheet.data ?? []) {
+    for (const column of block.columnMetadata ?? []) {
+      for (const entry of column.developerMetadata ?? []) {
+        if (entry.metadataId != null && seenIds.has(entry.metadataId)) continue;
+        metadata.push(entry);
+        if (entry.metadataId != null) seenIds.add(entry.metadataId);
+      }
+    }
+  }
+  sheet.developerMetadata = metadata;
+};
+
 /**
  * Reads the configured guild tab and Combined, or all tabs for a retained identity migration.
  * Includes formulas, effective colors, notes, and developer metadata for preflight validation.
@@ -98,10 +117,11 @@ export const readPayoutSpreadsheet = async (
         : { ranges: [`'${worksheet.replaceAll("'", "''")}'`, "'Combined'"] }),
       includeGridData: true,
       fields:
-        "sheets(properties,developerMetadata,data(startRow,startColumn,rowData(values(userEnteredValue,effectiveValue,userEnteredFormat(backgroundColor,backgroundColorStyle),effectiveFormat(backgroundColor,backgroundColorStyle),note))))",
+        "sheets(properties,developerMetadata,data(startRow,startColumn,columnMetadata(developerMetadata),rowData(values(userEnteredValue,effectiveValue,userEnteredFormat(backgroundColor,backgroundColorStyle),effectiveFormat(backgroundColor,backgroundColorStyle),note))))",
     },
     { timeout: 60_000, retry: false },
   );
+  for (const sheet of response.data.sheets ?? []) collectSheetMetadata(sheet);
   return response.data;
 };
 

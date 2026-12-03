@@ -497,6 +497,61 @@ const requireShareEditor = async (
   }
 };
 
+export const resyncExportCommand: Command = {
+  data: new SlashCommandBuilder()
+    .setName("resyncexport")
+    .setDescription("Retry syncing this payout export to Google Sheets")
+    .addStringOption((option) =>
+      option
+        .setName("column")
+        .setDescription("Existing unlinked run column, e.g. G")
+        .setRequired(false),
+    ) as SlashCommandBuilder,
+  guildIds: PAYOUT_GUILD_IDS,
+  execute: async (interaction: ChatInputCommandInteraction) => {
+    await interaction.deferReply();
+    try {
+      await queuePayoutSheetOperation(async () => {
+        const { thread, starter } = await getSharePost(
+          interaction.guildId,
+          interaction.guild,
+          interaction.channel,
+          interaction.client.user?.id ?? null,
+        );
+        await requireShareEditor(
+          interaction.guildId!,
+          thread.id,
+          interaction.user.id,
+          interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild) ??
+            false,
+        );
+        if (!DISCORD_SETTINGS.payoutWorksheets?.[interaction.guildId!]) {
+          throw new Error("This server has no configured payout worksheet.");
+        }
+        const notice = await syncPayoutExport(
+          interaction.guild!,
+          thread.id,
+          undefined,
+          {
+            identifier: starter.content.trimEnd().split("\n").at(-1)!,
+            column:
+              interaction.options.getString("column")?.trim() || undefined,
+          },
+        );
+        await interaction.editReply({
+          content: notice,
+          allowedMentions: { parse: [] },
+        });
+      });
+    } catch (error) {
+      await interaction.editReply({
+        content: `Could not resync export: ${errorMessage(error)}`,
+        allowedMentions: { parse: [] },
+      });
+    }
+  },
+};
+
 /**
  * Changes the Discord vendor and the managed sheet's vendor cell without changing financial inputs.
  * Repeating an unchanged vendor retries pending Sheets work; failures retain the Discord edit.

@@ -31,6 +31,7 @@ jest.unstable_mockModule("../services/signup-export.service.js", () => ({
 jest.unstable_mockModule("../config/discord-settings.js", () => ({
   DISCORD_SETTINGS: {
     payoutSheetChannelIdByGuild: { guild: "forum" },
+    payoutWorksheets: { guild: "Payout" },
   },
   PAYOUT_GUILD_IDS: ["guild"],
 }));
@@ -40,6 +41,7 @@ const {
   changeShareVendorCommand,
   getSharePost,
   handleShareParticipantsMessage,
+  resyncExportCommand,
 } = await import("./payout-thread.command.js");
 
 const exportIdentifier = `-# Export ID: botbito-export:v1:${"a".repeat(64)}`;
@@ -124,7 +126,9 @@ const createHarness = (parentId = "forum") => {
     client: { user: { id: "bot" } },
     user: { id: "editor" },
     memberPermissions: { has: jest.fn(() => true) },
-    options: { getString: jest.fn(() => "none") },
+    options: {
+      getString: jest.fn<(name: string) => string | null>(() => "none"),
+    },
     deferReply: jest.fn(async () => undefined),
     editReply,
   };
@@ -137,6 +141,74 @@ describe("payout thread commands", () => {
     syncPayoutExport.mockReset().mockResolvedValue("");
     getSignupExportOrganizerId.mockReset().mockResolvedValue(null);
     assertSignupExportEditable.mockReset().mockResolvedValue(undefined);
+  });
+
+  it("retries the managed export from its payout thread", async () => {
+    const { interaction, thread } = createHarness();
+    interaction.options.getString.mockReturnValue("G");
+    syncPayoutExport.mockResolvedValueOnce("Google Sheets updated.");
+
+    await resyncExportCommand.execute(interaction as never);
+
+    expect(resyncExportCommand.data.name).toBe("resyncexport");
+    expect(syncPayoutExport).toHaveBeenCalledWith(
+      interaction.guild,
+      thread.id,
+      undefined,
+      {
+        identifier: exportIdentifier,
+        column: "G",
+      },
+    );
+    expect(interaction.editReply).toHaveBeenCalledWith({
+      content: "Google Sheets updated.",
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it("retries without a column and reports synchronization failures", async () => {
+    const { interaction, thread } = createHarness();
+    interaction.options.getString.mockReturnValue(null);
+    getSignupExportOrganizerId.mockResolvedValueOnce("editor");
+    interaction.memberPermissions.has.mockReturnValue(false);
+    syncPayoutExport.mockResolvedValueOnce(
+      "Google Sheets was not confirmed updated.",
+    );
+
+    await resyncExportCommand.execute(interaction as never);
+
+    expect(syncPayoutExport).toHaveBeenCalledWith(
+      interaction.guild,
+      thread.id,
+      undefined,
+      {
+        identifier: exportIdentifier,
+        column: undefined,
+      },
+    );
+    expect(interaction.editReply).toHaveBeenCalledWith({
+      content: "Google Sheets was not confirmed updated.",
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it("rejects unauthorized users and non-payout threads before retrying", async () => {
+    const unauthorized = createHarness();
+    unauthorized.interaction.memberPermissions.has.mockReturnValue(false);
+    await resyncExportCommand.execute(unauthorized.interaction as never);
+    expect(unauthorized.editReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining("Only the original organizer"),
+      }),
+    );
+    const wrongThread = createHarness("other");
+    await resyncExportCommand.execute(wrongThread.interaction as never);
+    expect(wrongThread.editReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining("configured payout channel"),
+      }),
+    );
+    expect(syncPayoutExport).not.toHaveBeenCalled();
   });
 
   it("includes three-digit export slots when copying and replacing a roster", async () => {

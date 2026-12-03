@@ -12,6 +12,7 @@ import { setShareStatusCommand } from "./share-status.command.js";
 import {
   changeShareParticipantsCommand,
   changeShareVendorCommand,
+  resyncExportCommand,
 } from "./payout-thread.command.js";
 import { signupCommands } from "./signup.command.js";
 
@@ -23,6 +24,7 @@ export const commands: Command[] = [
   statsCommand,
   changeShareVendorCommand,
   changeShareParticipantsCommand,
+  resyncExportCommand,
   setShareStatusCommand,
   guildSchedCommand,
   mySchedCommand,

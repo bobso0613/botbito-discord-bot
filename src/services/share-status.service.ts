@@ -435,7 +435,7 @@ const validateFinalizationEntry = (
   }
   if (snapshot.status !== "synced") {
     throw new Error(
-      "This managed export has not successfully synchronized. Run `/export` and wait for a confirmed Sheets sync before setting its status.",
+      "This managed export has not successfully synchronized. Run `/resyncexport` in this thread and wait for a confirmed Sheets sync before setting its status.",
     );
   }
   return worksheet;

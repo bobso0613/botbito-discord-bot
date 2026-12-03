@@ -1,4 +1,9 @@
 import { jest } from "@jest/globals";
+import type { sheets_v4 } from "googleapis";
+import {
+  getPayoutFinalizationColumnName,
+  PAYOUT_EXPORT_METADATA_KEY,
+} from "../utils/payout-sheet-export.js";
 
 const readFile = jest.fn(async (_path: string): Promise<string> => "");
 const getValues = jest.fn(
@@ -10,7 +15,12 @@ const getValues = jest.fn(
 );
 const GoogleAuth = jest.fn();
 const getSpreadsheet = jest.fn(
-  async (_options: unknown, _requestOptions: unknown) => ({
+  async (
+    _options: unknown,
+    _requestOptions: unknown,
+  ): Promise<{
+    data: sheets_v4.Schema$Spreadsheet;
+  }> => ({
     data: { sheets: [] },
   }),
 );
@@ -100,7 +110,7 @@ describe("google sheets service", () => {
         includeGridData: true,
         ranges: ["'FSN 2026'", "'Combined'"],
         fields:
-          "sheets(properties,developerMetadata,data(startRow,startColumn,rowData(values(userEnteredValue,effectiveValue,userEnteredFormat(backgroundColor,backgroundColorStyle),effectiveFormat(backgroundColor,backgroundColorStyle),note))))",
+          "sheets(properties,developerMetadata,data(startRow,startColumn,columnMetadata(developerMetadata),rowData(values(userEnteredValue,effectiveValue,userEnteredFormat(backgroundColor,backgroundColorStyle),effectiveFormat(backgroundColor,backgroundColorStyle),note))))",
       }),
       { timeout: 60_000, retry: false },
     );
@@ -109,6 +119,75 @@ describe("google sheets service", () => {
     expect(batchUpdate).toHaveBeenCalledWith(
       { spreadsheetId: "spreadsheet-id", requestBody: { requests } },
       { timeout: 15_000, retry: false },
+    );
+  });
+
+  it("exposes column-scoped metadata without duplicating overlapping grid blocks", async () => {
+    const marker = {
+      metadataId: 123,
+      metadataKey: PAYOUT_EXPORT_METADATA_KEY,
+      metadataValue: "one",
+      location: {
+        dimensionRange: {
+          sheetId: 1,
+          dimension: "COLUMNS",
+          startIndex: 26,
+          endIndex: 27,
+        },
+      },
+    };
+    getSpreadsheet.mockResolvedValueOnce({
+      data: {
+        sheets: [
+          {
+            properties: { sheetId: 1, title: "FSN 2026" },
+            data: [
+              {
+                rowData: [
+                  {},
+                  {},
+                  {},
+                  {},
+                  {
+                    values: Array.from({ length: 28 }, (_, index) =>
+                      index === 26
+                        ? { userEnteredValue: { stringValue: "Test run" } }
+                        : index === 27
+                          ? { userEnteredValue: { stringValue: "Unclaimed" } }
+                          : {},
+                    ),
+                  },
+                  {},
+                  {},
+                  {},
+                  {
+                    values: [
+                      { userEnteredValue: { stringValue: "Name" } },
+                      {},
+                      { userEnteredValue: { stringValue: "Discord" } },
+                    ],
+                  },
+                ],
+              },
+              {
+                startColumn: 26,
+                columnMetadata: [{ developerMetadata: [marker] }],
+              },
+              {
+                startColumn: 26,
+                columnMetadata: [{ developerMetadata: [marker] }],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    const result = await readPayoutSpreadsheet("FSN 2026", true);
+
+    expect(result.sheets![0]!.developerMetadata).toEqual([marker]);
+    expect(getPayoutFinalizationColumnName(result, "FSN 2026", "one")).toBe(
+      "Test run",
     );
   });
 
@@ -134,7 +213,10 @@ describe("google sheets service", () => {
   it("includes every worksheet when migrating retained tags across payout histories", async () => {
     await readPayoutSpreadsheet("FSN 2026", true);
     expect(getSpreadsheet).toHaveBeenCalledWith(
-      expect.objectContaining({ spreadsheetId: "spreadsheet-id", includeGridData: true }),
+      expect.objectContaining({
+        spreadsheetId: "spreadsheet-id",
+        includeGridData: true,
+      }),
       { timeout: 60_000, retry: false },
     );
     expect(getSpreadsheet.mock.calls[0]![0]).not.toHaveProperty("ranges");
