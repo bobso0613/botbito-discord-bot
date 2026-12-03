@@ -1,0 +1,49 @@
+name: Promote production release
+
+on:
+  pull_request:
+    types: [closed]
+    branches:
+      - release/prod-branch
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  promote-release:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create or update production pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MERGED_PR_TITLE: ${{ github.event.pull_request.title }}
+          MERGED_PR_BODY: ${{ github.event.pull_request.body }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          title="[PROD RELEASE] $MERGED_PR_TITLE"
+          body_file="$RUNNER_TEMP/production-release-body.md"
+          printf '%s' "$MERGED_PR_BODY" > "$body_file"
+
+          open_number="$(gh pr list \
+            --state open \
+            --base main \
+            --head release/prod-branch \
+            --json number \
+            --jq '.[0].number // empty')"
+
+          if [[ -n "$open_number" ]]; then
+            gh pr edit "$open_number" --title "$title" --body-file "$body_file"
+            echo "Updated production pull request #$open_number."
+            exit 0
+          fi
+
+          gh pr create \
+            --base main \
+            --head release/prod-branch \
+            --title "$title" \
+            --body-file "$body_file"

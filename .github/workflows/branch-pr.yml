@@ -29,7 +29,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BRANCH_NAME: ${{ github.ref_name }}
-          BASE_BRANCH: main
+          BASE_BRANCH: release/prod-branch
         shell: bash
         run: |
           set -euo pipefail
@@ -74,7 +74,7 @@ jobs:
           open_number="$(jq -r --arg owner "$GITHUB_REPOSITORY_OWNER" '[.[] | select(.headRepositoryOwner.login == $owner and .state == "OPEN")][0].number // empty' <<< "$pull_requests")"
 
           if [[ -n "$open_number" ]]; then
-            gh pr edit "$open_number" --title "$title" --body-file "$body_file"
+            gh pr edit "$open_number" --body-file "$body_file"
             echo "Updated pull request #$open_number."
             exit 0
           fi
