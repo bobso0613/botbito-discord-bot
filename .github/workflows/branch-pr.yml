@@ -64,22 +64,18 @@ jobs:
             printf '\n## Validation\n- Not run by this PR automation.\n'
           } > "$body_file"
 
-          pull_requests="$(gh pr list \
-            --state all \
-            --base "$BASE_BRANCH" \
-            --head "$BRANCH_NAME" \
-            --json number,state,headRepositoryOwner)"
+          pull_request_args=(
+            --state open
+            --base "$BASE_BRANCH"
+            --head "$BRANCH_NAME"
+            --json number,state,headRepositoryOwner
+          )
+          pull_requests="$(gh pr list "${pull_request_args[@]}")"
           open_number="$(jq -r --arg owner "$GITHUB_REPOSITORY_OWNER" '[.[] | select(.headRepositoryOwner.login == $owner and .state == "OPEN")][0].number // empty' <<< "$pull_requests")"
 
           if [[ -n "$open_number" ]]; then
             gh pr edit "$open_number" --title "$title" --body-file "$body_file"
             echo "Updated pull request #$open_number."
-            exit 0
-          fi
-
-          closed_number="$(jq -r --arg owner "$GITHUB_REPOSITORY_OWNER" '[.[] | select(.headRepositoryOwner.login == $owner and (.state == "CLOSED" or .state == "MERGED"))][0].number // empty' <<< "$pull_requests")"
-          if [[ -n "$closed_number" ]]; then
-            echo "::warning::Pull request #$closed_number is already closed or merged; not creating a duplicate."
             exit 0
           fi
 
