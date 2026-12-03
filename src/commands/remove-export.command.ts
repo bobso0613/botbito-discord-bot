@@ -84,7 +84,8 @@ const confirmRemoval = async (
         ["remove-export-yes", "remove-export-no"].includes(button.customId),
       time: 60_000,
     });
-  } catch {
+  } catch (error) {
+    logger.log("Export removal confirmation failed:", error);
     await interaction.editReply({
       content: "Removal confirmation expired; nothing was removed.",
       components: [],
@@ -117,7 +118,8 @@ const findSignupChannelId = async (
         getExportRunKey(sheet) === JSON.stringify(baseKey.slice(0, 2)),
     );
     return candidates.length === 1 ? candidates[0]!.channelId : undefined;
-  } catch {
+  } catch (error) {
+    logger.log("Could not find the original signup channel:", error);
     return undefined;
   }
 };
@@ -213,32 +215,19 @@ const removeExport = async (
         );
         await removeLinkedColumn(entry, save, worksheet, identifier);
         const threadName = thread.name;
+        await interaction.editReply({
+          content: `Removed the Export ID column for **${escapeMarkdown(threadName)}**. The payout thread will now be deleted.`,
+          components: [],
+          allowedMentions: { parse: [] },
+        });
+        await thread.delete(`Export removed by ${interaction.user.id}`);
         delete history[historyKey];
         let historySaveFailed = false;
         try {
           await save();
-        } catch {
-          historySaveFailed = true;
-        }
-        try {
-          await interaction.editReply({
-            content: historySaveFailed
-              ? `Removed the Export ID column for **${escapeMarkdown(threadName)}**, but export history cleanup failed; an administrator should check it. The payout thread will now be deleted.`
-              : `Removed the Export ID column for **${escapeMarkdown(threadName)}**. The payout thread will now be deleted.`,
-            components: [],
-            allowedMentions: { parse: [] },
-          });
-          await thread.delete(`Export removed by ${interaction.user.id}`);
         } catch (error) {
-          history[historyKey] = entry;
-          try {
-            await save();
-          } catch {
-            throw new Error(
-              `${errorMessage(error)}; export history could not be restored; an administrator should check it.`,
-            );
-          }
-          throw error;
+          logger.log("Export history cleanup failed:", error);
+          historySaveFailed = true;
         }
         return { threadName, signupChannelId, historySaveFailed };
       },
@@ -267,7 +256,8 @@ const notifyRemoval = async (
             : await interaction.client.users.fetch(id);
         await user.send({ content, allowedMentions: { parse: [] } });
         return null;
-      } catch {
+      } catch (error) {
+        logger.log(`Export removal DM to ${id} failed:`, error);
         return `DM to ${id} failed`;
       }
     }),
@@ -283,7 +273,8 @@ const notifyRemoval = async (
       if (!channel?.isTextBased() || !("send" in channel))
         throw new Error("Channel unavailable");
       await channel.send({ content, allowedMentions: { parse: [] } });
-    } catch {
+    } catch (error) {
+      logger.log("Export removal signup channel notification failed:", error);
       failures.push("signup channel notification failed");
     }
   } else {
@@ -298,7 +289,9 @@ const notifyRemoval = async (
         content: `Export removed, but ${failures.join("; ")}.`,
         allowedMentions: { parse: [] },
       })
-      .catch(() => undefined);
+      .catch((error: unknown) => {
+        logger.log("Export removal warning DM failed:", error);
+      });
   }
 };
 
@@ -327,13 +320,19 @@ export const removeExportCommand: Command = {
       const result = await removeExport(interaction);
       await notifyRemoval(interaction, result);
     } catch (error) {
+      logger.log("Could not remove export:", error);
       await interaction
         .editReply({
           content: `Could not remove export: ${errorMessage(error)}`,
           components: [],
           allowedMentions: { parse: [] },
         })
-        .catch(() => undefined);
+        .catch((replyError: unknown) => {
+          logger.log(
+            "Could not send export removal error response:",
+            replyError,
+          );
+        });
     }
   },
 };

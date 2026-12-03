@@ -1257,7 +1257,9 @@ describe("payout Sheets synchronization", () => {
 
   it("reports mapped history save failures with the stale-history warning", async () => {
     entry.sheetsSync!.status = "synced";
-    save.mockRejectedValueOnce(new Error("disk failure"));
+    const error = new Error("disk failure");
+    const log = jest.spyOn(console, "log").mockImplementation(() => undefined);
+    save.mockRejectedValueOnce(error);
 
     const notice = await syncPayoutExport(guild() as never, "thread", {
       contents: ["edited roster"],
@@ -1271,6 +1273,11 @@ describe("payout Sheets synchronization", () => {
     expect(notice).toContain("contact an administrator");
     expect(notice).toContain("Google Sheets was not confirmed updated");
     expect(notice).toContain("Please update Google Sheets manually");
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining("Could not synchronize payout export:"),
+      error,
+    );
+    log.mockRestore();
     expect(readPayoutSpreadsheet).not.toHaveBeenCalled();
     expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
   });

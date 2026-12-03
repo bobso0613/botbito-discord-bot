@@ -12,6 +12,7 @@ const removeColumn = jest.fn<() => Promise<void>>();
 const save = jest.fn<() => Promise<void>>();
 const sheets = jest.fn<() => Promise<Record<string, never>>>();
 const warn = jest.fn();
+const log = jest.fn();
 let entry: SignupExportHistoryEntry;
 let history: Record<string, SignupExportHistoryEntry>;
 
@@ -23,7 +24,9 @@ jest.unstable_mockModule("../config/discord-settings.js", () => ({
   },
   PAYOUT_GUILD_IDS: ["guild"],
 }));
-jest.unstable_mockModule("../utils/logger.js", () => ({ logger: { warn } }));
+jest.unstable_mockModule("../utils/logger.js", () => ({
+  logger: { warn, log },
+}));
 jest.unstable_mockModule("./payout-thread.command.js", () => ({
   getSharePost: async (
     _guild: unknown,
@@ -122,6 +125,10 @@ describe("/removeexport", () => {
 
   it("confirms privately, removes the marked column and thread, and notifies all recipients", async () => {
     const test = harness();
+    let historyAtDeletion: SignupExportHistoryEntry | undefined;
+    test.removeThread.mockImplementation(async () => {
+      historyAtDeletion = history[key];
+    });
     await removeExportCommand.execute(test.interaction as never);
     expect(test.interaction.deferReply).toHaveBeenCalledWith({
       flags: MessageFlags.Ephemeral,
@@ -141,6 +148,11 @@ describe("/removeexport", () => {
     });
     expect(test.editReply.mock.invocationCallOrder.at(-1)).toBeLessThan(
       test.removeThread.mock.invocationCallOrder[0]!,
+    );
+    expect(historyAtDeletion).toBe(entry);
+    expect(historyAtDeletion?.removal?.sheets).toBe("confirmed");
+    expect(test.removeThread.mock.invocationCallOrder[0]).toBeLessThan(
+      save.mock.invocationCallOrder[2]!,
     );
     expect(test.removeThread.mock.invocationCallOrder[0]).toBeLessThan(
       test.invokerSend.mock.invocationCallOrder[0]!,
@@ -215,6 +227,7 @@ describe("/removeexport", () => {
     await removeExportCommand.execute(second.interaction as never);
     expect(entry.removal?.sheets).toBe("confirmed");
     expect(history[key]).toBe(entry);
+    expect(save).toHaveBeenCalledTimes(4);
     expect(second.editReply).toHaveBeenLastCalledWith(
       expect.objectContaining({
         content: expect.stringContaining("missing permission"),
@@ -249,25 +262,21 @@ describe("/removeexport", () => {
     },
   );
 
-  it("warns before deleting the thread if history cleanup fails", async () => {
+  it("warns through DM if history cleanup fails after thread deletion", async () => {
+    const error = new Error("disk");
     save
       .mockResolvedValueOnce()
       .mockResolvedValueOnce()
-      .mockRejectedValueOnce(new Error("disk"));
+      .mockRejectedValueOnce(error);
     const test = harness();
     await removeExportCommand.execute(test.interaction as never);
     expect(test.removeThread).toHaveBeenCalled();
-    expect(test.editReply).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        content: expect.stringContaining("history cleanup failed"),
-        allowedMentions: { parse: [] },
-      }),
-    );
-    expect(test.editReply.mock.invocationCallOrder.at(-1)).toBeLessThan(
-      test.removeThread.mock.invocationCallOrder[0]!,
+    expect(test.removeThread.mock.invocationCallOrder[0]).toBeLessThan(
+      save.mock.invocationCallOrder[2]!,
     );
     expect(test.contactSend).toHaveBeenCalled();
     expect(test.channelSend).toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith("Export history cleanup failed:", error);
     expect(test.invokerSend).toHaveBeenCalledWith(
       expect.objectContaining({
         content: expect.stringContaining("history cleanup failed"),
@@ -275,7 +284,7 @@ describe("/removeexport", () => {
     );
   });
 
-  it("restores history and keeps the thread if the final reply fails", async () => {
+  it("retains history and keeps the thread if the final reply fails", async () => {
     const test = harness();
     test.editReply
       .mockResolvedValueOnce(test.prompt)
@@ -284,32 +293,12 @@ describe("/removeexport", () => {
     await removeExportCommand.execute(test.interaction as never);
     expect(test.removeThread).not.toHaveBeenCalled();
     expect(history[key]).toBe(entry);
-    expect(save).toHaveBeenCalledTimes(4);
+    expect(save).toHaveBeenCalledTimes(2);
     expect(test.editReply).toHaveBeenLastCalledWith(
       expect.objectContaining({
         content: expect.stringContaining("reply failed"),
       }),
     );
-  });
-
-  it("reports a failed history restoration after thread deletion fails", async () => {
-    save
-      .mockResolvedValueOnce()
-      .mockResolvedValueOnce()
-      .mockResolvedValueOnce()
-      .mockRejectedValueOnce(new Error("disk"));
-    const test = harness();
-    test.removeThread.mockRejectedValueOnce(new Error("missing permission"));
-    await removeExportCommand.execute(test.interaction as never);
-    expect(test.editReply).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        content: expect.stringContaining(
-          "export history could not be restored",
-        ),
-        allowedMentions: { parse: [] },
-      }),
-    );
-    expect(test.invokerSend).not.toHaveBeenCalled();
   });
 
   it("escapes the thread name and suppresses mentions in the confirmation", async () => {

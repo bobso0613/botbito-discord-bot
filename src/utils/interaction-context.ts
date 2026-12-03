@@ -38,6 +38,7 @@ export const replyWithFailureMessage = async (
     if (isUnknownInteractionError(error)) {
       logger.warn(
         `Interaction expired while sending error response: interactionId=${interaction.id}`,
+        error,
       );
       return;
     }

@@ -7,6 +7,7 @@ import {
 import { PAYOUT_GUILD_IDS } from "../config/discord-settings.js";
 import type { Command } from "../types/command.js";
 import type { ShareFinalizationStatus } from "../types/signup-export.js";
+import { logger } from "../utils/logger.js";
 import {
   createNotificationSettingGroup,
   setNotificationSetting,
@@ -85,6 +86,7 @@ export const setShareStatusCommand: Command = {
       }
       await finalizeShareStatus(interaction, getSelectedStatus(interaction));
     } catch (error) {
+      logger.log("Could not set share status:", error);
       await replyWithError(interaction, error);
     }
   },

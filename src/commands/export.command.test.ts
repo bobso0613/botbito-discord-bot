@@ -152,10 +152,14 @@ const createInteraction = () => {
 describe("/export", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.spyOn(console, "log").mockImplementation(() => undefined);
     exportHistory.clear();
     settings.payoutSheetChannelIdByGuild.guild = "forum";
     settings.cooldownInstanceTypesByGuild = {};
     getSignupSheet.mockResolvedValue(buildSheet());
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
   it("registers only in payout guilds", () => {
     expect(exportCommand.guildIds).toEqual(["guild"]);
@@ -786,14 +790,33 @@ describe("/export", () => {
   });
   it("handles Discord failures without reporting success", async () => {
     const interaction = createInteraction();
-    interaction.create.mockRejectedValue(new Error("Missing permissions"));
+    const error = new Error("Missing permissions");
+    interaction.create.mockRejectedValue(error);
     await executeExport(interaction as never);
+    expect(console.log).toHaveBeenCalledWith(
+      expect.stringContaining("Could not create the payout forum post:"),
+      error,
+    );
     expect(interaction.editReply).toHaveBeenCalledWith(
       expect.stringContaining("Could not create"),
     );
     const retry = createInteraction();
     await executeExport(retry as never);
     expect(retry.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("logs the original error when the payout channel lookup fails", async () => {
+    const interaction = createInteraction();
+    const error = new Error("Channel lookup failed");
+    interaction.guild.channels.fetch.mockRejectedValueOnce(error);
+    await executeExport(interaction as never);
+    expect(console.log).toHaveBeenCalledWith(
+      expect.stringContaining("Could not create the payout forum post:"),
+      error,
+    );
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      "Could not create the payout forum post. Check the bot's channel permissions and any required forum tags.",
+    );
   });
 
   it("rejects a configured channel that is no longer a forum", async () => {

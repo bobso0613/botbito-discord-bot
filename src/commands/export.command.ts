@@ -24,6 +24,7 @@ import {
   getExportRunKey,
   parseExportAbsentSlots as parseAbsentSlots,
 } from "../utils/signup-export.js";
+import { logger } from "../utils/logger.js";
 
 /** Validates `/export` options and builds the forum posts, or returns a user-facing error. */
 const prepareParts = (
@@ -160,7 +161,8 @@ export const executeExport = async (
         let notice: string;
         try {
           notice = await sendExport(interaction.user.id, channel, sheet, part);
-        } catch {
+        } catch (error) {
+          logger.log("Could not create the payout forum post:", error);
           notice =
             "Could not create the payout forum post. Check the bot's channel permissions and any required forum tags.";
         }
@@ -177,7 +179,8 @@ export const executeExport = async (
       );
     }
     await interaction.editReply(notices.join("\n"));
-  } catch {
+  } catch (error) {
+    logger.log("Could not create the payout forum post:", error);
     await interaction.editReply(
       "Could not create the payout forum post. Check the bot's channel permissions and any required forum tags.",
     );

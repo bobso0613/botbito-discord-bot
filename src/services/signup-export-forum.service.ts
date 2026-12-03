@@ -21,6 +21,7 @@ import {
   getExportRunKey,
 } from "../utils/signup-export.js";
 import { isExportRosterContinuation } from "../utils/signup-export-roster.js";
+import { logger } from "../utils/logger.js";
 import { getSignupSheet } from "./signup-sheet.service.js";
 import { exportSignupRun } from "./signup-export.service.js";
 import {
@@ -237,7 +238,8 @@ export const sendExport = async (
               await previous;
               await thread.send(messageOptions(content));
             }, Promise.resolve());
-          } catch {
+          } catch (error) {
+            logger.log("Could not send the remaining export roster:", error);
             remainingFailed = true;
             if (sheetsSnapshot) sheetsSnapshot.deliveryIncomplete = true;
           }
@@ -266,6 +268,7 @@ export const sendExport = async (
     } catch (error) {
       if (error instanceof ExportValidationError) return error.message;
       if (!createdThreadId) throw error;
+      logger.log("Could not save the export confirmation:", error);
       return `Created <#${createdThreadId}>, but could not save the export confirmation. Export is blocked to prevent a duplicate; ask an administrator to check the export history.`;
     }
     if (!result.created) {
