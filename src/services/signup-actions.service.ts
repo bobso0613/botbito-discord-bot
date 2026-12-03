@@ -246,7 +246,7 @@ export const publishToChannel = async (
       ? await interaction.client.channels
           .fetch(interaction.channelId)
           .catch((error: unknown) => {
-            logger.log("Could not find signup channel:", error);
+            logger.warn("Could not find signup channel:", error);
             return null;
           })
       : null);
@@ -261,14 +261,14 @@ export const publishToChannel = async (
     )
       .send(response)
       .catch((error: unknown) => {
-        logger.log("Could not publish signup sheet to channel:", error);
+        logger.error("Could not publish signup sheet to channel:", error);
         return null;
       })) as Message | null;
   } else if (typeof interaction.followUp === "function") {
     sentMessage = (await interaction
       .followUp(response)
       .catch((error: unknown) => {
-        logger.log("Could not publish signup sheet follow-up:", error);
+        logger.error("Could not publish signup sheet follow-up:", error);
         return null;
       })) as Message | null;
   }

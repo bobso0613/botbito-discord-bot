@@ -435,7 +435,9 @@ describe("/stats command", () => {
 
   it("returns a mention-safe error message when the stats service rejects", async () => {
     const error = new Error("Sheet failed <@123>");
-    const log = jest.spyOn(console, "log").mockImplementation(() => undefined);
+    const log = jest
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
     getPayoutStats.mockRejectedValueOnce(error);
     const interaction = createInteraction();
 

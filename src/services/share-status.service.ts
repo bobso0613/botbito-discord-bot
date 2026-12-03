@@ -212,7 +212,7 @@ const deliverReadyMessages = async (
       });
       dmDeliveries[userId] = "sent";
     } catch (error) {
-      logger.log(`Could not send share status DM to ${userId}:`, error);
+      logger.warn(`Could not send share status DM to ${userId}:`, error);
       dmDeliveries[userId] = "failed";
     }
     await save();
@@ -263,7 +263,7 @@ const publishReport = async (
       report.messageId = message.id;
       await save();
     } catch (error) {
-      logger.log(`Could not publish ${label}:`, error);
+      logger.error(`Could not publish ${label}:`, error);
       report.status = "failed";
       await save();
       return `The ${label} could not be confirmed: ${safeError(error)}. Check the thread and publish the result manually.`;
@@ -525,7 +525,7 @@ const finalizeSheets = async (
     await save();
     return null;
   } catch (error) {
-    logger.log("Could not finalize payout in Google Sheets:", error);
+    logger.error("Could not finalize payout in Google Sheets:", error);
     if (error instanceof PayoutSheetNoWriteAttemptError) {
       state.sheets = "pending";
       const notice = `Google Sheets was not changed (${safeError(error)}). No status was selected; edits and export sync remain available. Correct the sheet issue and select a status again.`;
@@ -557,7 +557,7 @@ const updateThreadTitle = async (
     await save();
     return false;
   } catch (error) {
-    logger.log("Could not update payout thread title:", error);
+    logger.warn("Could not update payout thread title:", error);
     return true;
   }
 };
@@ -583,7 +583,7 @@ const lockThread = async (
     await save();
     return null;
   } catch (error) {
-    logger.log("Could not lock payout thread:", error);
+    logger.warn("Could not lock payout thread:", error);
     return `The result was published, but the thread could not be locked (${safeError(error)}). Ask a server manager to lock it.`;
   }
 };

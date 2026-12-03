@@ -162,7 +162,7 @@ export const executeExport = async (
         try {
           notice = await sendExport(interaction.user.id, channel, sheet, part);
         } catch (error) {
-          logger.log("Could not create the payout forum post:", error);
+          logger.error("Could not create the payout forum post:", error);
           notice =
             "Could not create the payout forum post. Check the bot's channel permissions and any required forum tags.";
         }
@@ -180,7 +180,7 @@ export const executeExport = async (
     }
     await interaction.editReply(notices.join("\n"));
   } catch (error) {
-    logger.log("Could not create the payout forum post:", error);
+    logger.error("Could not create the payout forum post:", error);
     await interaction.editReply(
       "Could not create the payout forum post. Check the bot's channel permissions and any required forum tags.",
     );

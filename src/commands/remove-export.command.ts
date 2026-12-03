@@ -85,7 +85,7 @@ const confirmRemoval = async (
       time: 60_000,
     });
   } catch (error) {
-    logger.log("Export removal confirmation failed:", error);
+    logger.warn("Export removal confirmation failed:", error);
     await interaction.editReply({
       content: "Removal confirmation expired; nothing was removed.",
       components: [],
@@ -119,7 +119,7 @@ const findSignupChannelId = async (
     );
     return candidates.length === 1 ? candidates[0]!.channelId : undefined;
   } catch (error) {
-    logger.log("Could not find the original signup channel:", error);
+    logger.warn("Could not find the original signup channel:", error);
     return undefined;
   }
 };
@@ -226,7 +226,7 @@ const removeExport = async (
         try {
           await save();
         } catch (error) {
-          logger.log("Export history cleanup failed:", error);
+          logger.error("Export history cleanup failed:", error);
           historySaveFailed = true;
         }
         return { threadName, signupChannelId, historySaveFailed };
@@ -257,7 +257,7 @@ const notifyRemoval = async (
         await user.send({ content, allowedMentions: { parse: [] } });
         return null;
       } catch (error) {
-        logger.log(`Export removal DM to ${id} failed:`, error);
+        logger.warn(`Export removal DM to ${id} failed:`, error);
         return `DM to ${id} failed`;
       }
     }),
@@ -274,7 +274,7 @@ const notifyRemoval = async (
         throw new Error("Channel unavailable");
       await channel.send({ content, allowedMentions: { parse: [] } });
     } catch (error) {
-      logger.log("Export removal signup channel notification failed:", error);
+      logger.warn("Export removal signup channel notification failed:", error);
       failures.push("signup channel notification failed");
     }
   } else {
@@ -290,7 +290,7 @@ const notifyRemoval = async (
         allowedMentions: { parse: [] },
       })
       .catch((error: unknown) => {
-        logger.log("Export removal warning DM failed:", error);
+        logger.warn("Export removal warning DM failed:", error);
       });
   }
 };
@@ -320,7 +320,7 @@ export const removeExportCommand: Command = {
       const result = await removeExport(interaction);
       await notifyRemoval(interaction, result);
     } catch (error) {
-      logger.log("Could not remove export:", error);
+      logger.error("Could not remove export:", error);
       await interaction
         .editReply({
           content: `Could not remove export: ${errorMessage(error)}`,
@@ -328,7 +328,7 @@ export const removeExportCommand: Command = {
           allowedMentions: { parse: [] },
         })
         .catch((replyError: unknown) => {
-          logger.log(
+          logger.error(
             "Could not send export removal error response:",
             replyError,
           );

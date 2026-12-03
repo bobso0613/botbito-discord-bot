@@ -65,7 +65,7 @@ export const setNotificationSetting = async (
       allowedMentions: { parse: [] },
     });
   } catch (error) {
-    logger.log("Could not set notification settings:", error);
+    logger.error("Could not set notification settings:", error);
     const message = error instanceof Error ? error.message : String(error);
     await interaction.editReply({
       content: `Could not set notification settings: ${message.slice(0, 250)}`,

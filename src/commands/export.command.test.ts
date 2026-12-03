@@ -152,7 +152,7 @@ const createInteraction = () => {
 describe("/export", () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    jest.spyOn(console, "log").mockImplementation(() => undefined);
+    jest.spyOn(console, "error").mockImplementation(() => undefined);
     exportHistory.clear();
     settings.payoutSheetChannelIdByGuild.guild = "forum";
     settings.cooldownInstanceTypesByGuild = {};
@@ -793,7 +793,7 @@ describe("/export", () => {
     const error = new Error("Missing permissions");
     interaction.create.mockRejectedValue(error);
     await executeExport(interaction as never);
-    expect(console.log).toHaveBeenCalledWith(
+    expect(console.error).toHaveBeenCalledWith(
       expect.stringContaining("Could not create the payout forum post:"),
       error,
     );
@@ -810,7 +810,7 @@ describe("/export", () => {
     const error = new Error("Channel lookup failed");
     interaction.guild.channels.fetch.mockRejectedValueOnce(error);
     await executeExport(interaction as never);
-    expect(console.log).toHaveBeenCalledWith(
+    expect(console.error).toHaveBeenCalledWith(
       expect.stringContaining("Could not create the payout forum post:"),
       error,
     );

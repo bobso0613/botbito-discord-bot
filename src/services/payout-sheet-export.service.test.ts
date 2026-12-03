@@ -1258,7 +1258,9 @@ describe("payout Sheets synchronization", () => {
   it("reports mapped history save failures with the stale-history warning", async () => {
     entry.sheetsSync!.status = "synced";
     const error = new Error("disk failure");
-    const log = jest.spyOn(console, "log").mockImplementation(() => undefined);
+    const log = jest
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
     save.mockRejectedValueOnce(error);
 
     const notice = await syncPayoutExport(guild() as never, "thread", {

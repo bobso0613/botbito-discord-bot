@@ -175,7 +175,7 @@ export const statsCommand: Command = {
         ...(displayNameByDiscordTag ? { displayNameByDiscordTag } : {}),
       });
     } catch (error) {
-      logger.log("Could not load statistics:", error);
+      logger.error("Could not load statistics:", error);
       const message = error instanceof Error ? error.message : String(error);
       await interaction.editReply({
         content: `Could not load statistics: ${message.slice(0, 250)}`,

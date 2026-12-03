@@ -12,7 +12,7 @@ const removeColumn = jest.fn<() => Promise<void>>();
 const save = jest.fn<() => Promise<void>>();
 const sheets = jest.fn<() => Promise<Record<string, never>>>();
 const warn = jest.fn();
-const log = jest.fn();
+const logError = jest.fn();
 let entry: SignupExportHistoryEntry;
 let history: Record<string, SignupExportHistoryEntry>;
 
@@ -25,7 +25,7 @@ jest.unstable_mockModule("../config/discord-settings.js", () => ({
   PAYOUT_GUILD_IDS: ["guild"],
 }));
 jest.unstable_mockModule("../utils/logger.js", () => ({
-  logger: { warn, log },
+  logger: { warn, error: logError },
 }));
 jest.unstable_mockModule("./payout-thread.command.js", () => ({
   getSharePost: async (
@@ -171,14 +171,17 @@ describe("/removeexport", () => {
     const declined = harness("remove-export-no");
     await removeExportCommand.execute(declined.interaction as never);
     const expired = harness();
-    expired.prompt.awaitMessageComponent.mockRejectedValueOnce(
-      new Error("expired"),
-    );
+    const error = new Error("expired");
+    expired.prompt.awaitMessageComponent.mockRejectedValueOnce(error);
     await removeExportCommand.execute(expired.interaction as never);
     expect(removeColumn).not.toHaveBeenCalled();
     expect(declined.removeThread).not.toHaveBeenCalled();
     expect(expired.editReply).toHaveBeenLastCalledWith(
       expect.objectContaining({ content: expect.stringContaining("expired") }),
+    );
+    expect(warn).toHaveBeenCalledWith(
+      "Export removal confirmation failed:",
+      error,
     );
   });
 
@@ -276,7 +279,10 @@ describe("/removeexport", () => {
     );
     expect(test.contactSend).toHaveBeenCalled();
     expect(test.channelSend).toHaveBeenCalled();
-    expect(log).toHaveBeenCalledWith("Export history cleanup failed:", error);
+    expect(logError).toHaveBeenCalledWith(
+      "Export history cleanup failed:",
+      error,
+    );
     expect(test.invokerSend).toHaveBeenCalledWith(
       expect.objectContaining({
         content: expect.stringContaining("history cleanup failed"),

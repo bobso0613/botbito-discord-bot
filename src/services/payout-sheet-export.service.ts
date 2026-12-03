@@ -268,7 +268,7 @@ const updatePayoutSheetStarter = async (
     return notice;
   } catch (error) {
     if (error instanceof HistoryPersistenceError) throw error;
-    logger.log("Could not update payout thread starter:", error);
+    logger.error("Could not update payout thread starter:", error);
     const detail =
       error instanceof Error
         ? error.message.slice(0, 250)
@@ -562,11 +562,14 @@ export const finalizePayoutExport = async (
     return { sheetName: worksheet, columnName, shareAmounts: [] };
   } catch (error) {
     if (!writeAttempted) {
-      logger.log("Payout finalization preflight failed:", error);
+      logger.warn("Payout finalization preflight failed:", error);
       throw new PayoutSheetNoWriteAttemptError(error);
     }
     if (possibleTemporaryColumn) {
-      logger.log("Payout finalization failed with a temporary column:", error);
+      logger.error(
+        "Payout finalization failed with a temporary column:",
+        error,
+      );
       throw new Error(
         `Temporary column ${possibleTemporaryColumn} may remain beside the run in "${worksheet}"; inspect and remove it manually. ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -608,7 +611,7 @@ export const removePayoutExportColumn = async (
     );
   } catch (error) {
     if (!writeAttempted) {
-      logger.log("Payout removal preflight failed:", error);
+      logger.warn("Payout removal preflight failed:", error);
       throw new PayoutSheetNoWriteAttemptError(error);
     }
     uncertainRemovals.add(spreadsheetQueueKey());
@@ -792,7 +795,7 @@ export const syncPayoutExport = async (
       );
       return "";
     } catch (error) {
-      logger.log("Could not update payout export history:", error);
+      logger.error("Could not update payout export history:", error);
       return historyFailureNotice(error);
     }
   }
@@ -815,7 +818,7 @@ export const syncPayoutExport = async (
       },
     );
   } catch (error) {
-    logger.log(
+    logger.error(
       "Could not synchronize payout export:",
       error instanceof HistoryPersistenceError ? error.originalError : error,
     );

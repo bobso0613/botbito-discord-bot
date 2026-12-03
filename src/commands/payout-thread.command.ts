@@ -463,7 +463,7 @@ const editRoster = async (
   } catch (error) {
     const rollbackErrors = await rollbackRosterChanges(thread, changes);
     if (rollbackErrors.length) {
-      logger.log("Roster edit and rollback failed:", error, rollbackErrors);
+      logger.error("Roster edit and rollback failed:", error, rollbackErrors);
       throw new Error(
         `Could not apply the roster edit (${errorMessage(error)}), and ${rollbackErrors.length} rollback operation(s) failed. Repair the thread roster and membership manually before syncing Sheets.`,
       );
@@ -546,7 +546,7 @@ export const resyncExportCommand: Command = {
         });
       });
     } catch (error) {
-      logger.log("Could not resync export:", error);
+      logger.error("Could not resync export:", error);
       await interaction.editReply({
         content: `Could not resync export: ${errorMessage(error)}`,
         allowedMentions: { parse: [] },
@@ -623,7 +623,7 @@ export const changeShareVendorCommand: Command = {
         });
       });
     } catch (error) {
-      logger.log("Could not update vendor:", error);
+      logger.error("Could not update vendor:", error);
       await interaction.editReply(
         `Could not update vendor: ${errorMessage(error)}`,
       );
@@ -684,7 +684,7 @@ export const changeShareParticipantsCommand: Command = {
         `${template}\nPaste the updated party and participant lines in one or more messages in this thread. Send \`done\` when the complete roster has been submitted. The participant total will be recalculated from unique user mentions.`,
       );
     } catch (error) {
-      logger.log("Could not prepare participant edit:", error);
+      logger.error("Could not prepare participant edit:", error);
       await interaction.editReply(
         `Could not prepare participant edit: ${errorMessage(error)}`,
       );
@@ -770,7 +770,7 @@ export const handleShareParticipantsMessage = async (
       );
     });
   } catch (error) {
-    logger.log("Could not update roster:", error);
+    logger.error("Could not update roster:", error);
     await message.reply(`Could not update roster: ${errorMessage(error)}`);
   }
 };

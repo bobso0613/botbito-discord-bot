@@ -246,7 +246,7 @@ const sendDirectMessagePing = async (
           await user.send({ content: formatPingContent(`<@${id}>`) });
           return null;
         } catch (error) {
-          logger.log(`Could not send signup ping DM to ${id}:`, error);
+          logger.warn(`Could not send signup ping DM to ${id}:`, error);
           return id;
         }
       }),

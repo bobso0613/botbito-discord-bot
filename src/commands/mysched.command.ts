@@ -114,7 +114,7 @@ export const sendMySchedule = async (
     await interaction.user.send({ embeds: [embed] });
     await interaction.editReply({ content: "Scheduled sent to your DM" });
   } catch (error) {
-    logger.log("Could not send schedules by DM:", error);
+    logger.warn("Could not send schedules by DM:", error);
     await interaction.editReply({
       content: "I couldn't send your schedules by DM.",
     });

@@ -86,7 +86,7 @@ export const setShareStatusCommand: Command = {
       }
       await finalizeShareStatus(interaction, getSelectedStatus(interaction));
     } catch (error) {
-      logger.log("Could not set share status:", error);
+      logger.error("Could not set share status:", error);
       await replyWithError(interaction, error);
     }
   },
