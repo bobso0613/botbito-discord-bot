@@ -50,6 +50,8 @@ export interface SignupExportHistoryEntry {
   organizerId?: string;
   organizerName?: string;
   organizerAvatarUrl?: string;
+  signupChannelId?: string;
+  removal?: { sheets: "in-progress" | "confirmed" | "manual" };
   contents?: readonly string[];
   participantUserIds?: string[];
   sheetsSync?: PayoutSheetSnapshot;

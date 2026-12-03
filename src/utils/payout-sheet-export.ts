@@ -846,6 +846,20 @@ const addMembers = (
   return { requests, rows };
 };
 
+const metadataMatchesColumn = (
+  metadata: sheets_v4.Schema$DeveloperMetadata,
+  sheetId: number | null | undefined,
+  column: number,
+): boolean => {
+  const range = metadata.location?.dimensionRange;
+  return (
+    range?.dimension === "COLUMNS" &&
+    range.sheetId === sheetId &&
+    range.startIndex === column &&
+    range.endIndex === column + 1
+  );
+};
+
 const managedColumn = (
   sheet: sheets_v4.Schema$Sheet,
   identifier: string,
@@ -855,21 +869,25 @@ const managedColumn = (
       entry.metadataKey === PAYOUT_EXPORT_METADATA_KEY &&
       entry.metadataValue === identifier,
   );
-  if (markers.length > 1)
-    throw new Error(
-      "Duplicate Export ID metadata; update Google Sheets manually.",
-    );
   if (!markers.length) return undefined;
-  const range = markers[0]!.location?.dimensionRange;
+  const column = markers[0]!.location?.dimensionRange?.startIndex;
   if (
-    range?.dimension !== "COLUMNS" ||
-    range.sheetId !== sheet.properties?.sheetId ||
-    range.startIndex == null ||
-    range.endIndex !== range.startIndex + 1
+    column == null ||
+    !metadataMatchesColumn(markers[0]!, sheet.properties?.sheetId, column)
   ) {
     throw new Error("Invalid Export ID column metadata.");
   }
-  return range.startIndex;
+  if (
+    markers.some(
+      (marker) =>
+        !metadataMatchesColumn(marker, sheet.properties?.sheetId, column),
+    )
+  ) {
+    throw new Error(
+      "Duplicate Export ID metadata; update Google Sheets manually.",
+    );
+  }
+  return column;
 };
 
 const hasTextBasedRange = (formula: string): boolean => {
@@ -1072,7 +1090,7 @@ const exportLayout = (
     !snapshot.createIfMissing
   ) {
     throw new Error(
-      "This older export has no linked Google Sheets column; update Google Sheets manually.",
+      "This older export has no linked Google Sheets column; update Google Sheets manually. In the payout thread, use `/resyncexport column:<letter>` to link a matching pending column.",
     );
   }
   const column = existing ?? nextRunColumn(sheet, grid, boundary);
@@ -1462,6 +1480,126 @@ export const isPayoutSnapshotApplied = (
   }
 };
 
+const parsePayoutColumn = (columnName: string): number => {
+  if (!/^[A-Za-z]{1,4}$/.test(columnName)) {
+    throw new Error("Enter a valid Google Sheets column letter.");
+  }
+  return (
+    [...columnName.toUpperCase()].reduce(
+      (value, letter) => value * 26 + letter.codePointAt(0)! - 64,
+      0,
+    ) - 1
+  );
+};
+
+const assertNoOtherExportLink = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  sheet: sheets_v4.Schema$Sheet,
+  identifier: string,
+  column: number,
+): void => {
+  for (const candidate of spreadsheet.sheets ?? []) {
+    for (const marker of candidate.developerMetadata ?? []) {
+      if (
+        marker.metadataKey === PAYOUT_EXPORT_METADATA_KEY &&
+        marker.metadataValue === identifier &&
+        candidate !== sheet
+      ) {
+        throw new Error("This export is already linked in another worksheet.");
+      }
+    }
+    for (const [index, cell] of (sheetGrid(candidate)[4] ?? []).entries()) {
+      if (
+        cell?.note === identifier &&
+        (candidate !== sheet || index !== column)
+      ) {
+        throw new Error("This export has a note on a different column.");
+      }
+    }
+  }
+};
+
+/** Validates an explicitly selected pending column and plans only its export metadata. */
+export const planPayoutColumnLink = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  worksheet: string,
+  snapshot: PayoutSheetSnapshot,
+  columnName: string,
+): Request[] => {
+  const column = parsePayoutColumn(columnName);
+  const sheet = spreadsheet.sheets?.find(
+    (candidate) => candidate.properties?.title === worksheet,
+  );
+  if (sheet?.properties?.sheetId == null) {
+    throw new Error("The payout worksheet is missing.");
+  }
+  const linked = managedColumn(sheet, snapshot.identifier);
+  if (linked != null && linked !== column) {
+    throw new Error("This export is already linked to a different column.");
+  }
+  const grid = sheetGrid(sheet);
+  const boundary = findUnclaimedColumn(grid[4] ?? []);
+  if (column < 5 || column >= boundary) {
+    throw new Error("The selected column is outside the payout run area.");
+  }
+  if (payoutCellText(grid[4]?.[column]) !== snapshot.title) {
+    throw new Error("The selected column title does not match this export.");
+  }
+  const note = grid[4]?.[column]?.note;
+  if (note && note !== snapshot.identifier) {
+    throw new Error("The selected column has a different export note.");
+  }
+  if (linked == null && columnHasMetadata(sheet, column)) {
+    throw new Error("The selected column already has column metadata.");
+  }
+  if (
+    (sheet.developerMetadata ?? []).some((marker) => {
+      const range = marker.location?.dimensionRange;
+      return (
+        marker.metadataKey === PAYOUT_EXPORT_METADATA_KEY &&
+        marker.metadataValue !== snapshot.identifier &&
+        range?.dimension === "COLUMNS" &&
+        (range.startIndex ?? 0) <= column &&
+        (range.endIndex ?? column + 1) > column
+      );
+    })
+  ) {
+    throw new Error("The selected column is linked to another export.");
+  }
+  assertNoOtherExportLink(spreadsheet, sheet, snapshot.identifier, column);
+  const metadata: sheets_v4.Schema$DeveloperMetadata = {
+    metadataKey: PAYOUT_EXPORT_METADATA_KEY,
+    metadataValue: snapshot.identifier,
+    visibility: "DOCUMENT",
+    location: {
+      dimensionRange: {
+        sheetId: sheet.properties.sheetId,
+        dimension: "COLUMNS",
+        startIndex: column,
+        endIndex: column + 1,
+      },
+    },
+  };
+  const candidate = structuredClone(spreadsheet);
+  const candidateSheet = candidate.sheets!.find(
+    (entry) => entry.properties?.title === worksheet,
+  )!;
+  if (linked == null) {
+    candidateSheet.developerMetadata = [
+      ...(candidateSheet.developerMetadata ?? []),
+      metadata,
+    ];
+  }
+  if (!isPayoutSnapshotApplied(candidate, worksheet, snapshot)) {
+    throw new Error(
+      "The selected column does not match the saved vendor and pending roster formulas; no link was created.",
+    );
+  }
+  return linked == null
+    ? [{ createDeveloperMetadata: { developerMetadata: metadata } }]
+    : [];
+};
+
 const validateMigrationLookupSources = (
   spreadsheet: sheets_v4.Schema$Spreadsheet,
   grids: Map<number, Grid>,
@@ -1829,7 +1967,23 @@ const resolveFinalizationColumn = (
       )
       .map((entry) => ({ sheet, entry })),
   );
-  if (matchingMetadata.length > 1) {
+  const firstMarker = matchingMetadata[0];
+  const firstColumn = firstMarker?.entry.location?.dimensionRange?.startIndex;
+  if (
+    firstMarker &&
+    matchingMetadata
+      .slice(1)
+      .some(
+        (match) =>
+          match.sheet !== firstMarker.sheet ||
+          firstColumn == null ||
+          !metadataMatchesColumn(
+            match.entry,
+            firstMarker.sheet.properties?.sheetId,
+            firstColumn,
+          ),
+      )
+  ) {
     throw new Error(
       "Duplicate Export ID metadata; update Google Sheets manually.",
     );
@@ -1837,7 +1991,7 @@ const resolveFinalizationColumn = (
 
   let sheet: sheets_v4.Schema$Sheet;
   let range: sheets_v4.Schema$DimensionRange | undefined;
-  if (matchingMetadata.length === 1) {
+  if (matchingMetadata.length > 0) {
     sheet = matchingMetadata[0]!.sheet;
     range = matchingMetadata[0]!.entry.location?.dimensionRange;
   } else {
@@ -1933,6 +2087,45 @@ export const getPayoutFinalizationColumnName = (
   return name;
 };
 
+export const assertPayoutExportPending = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  worksheet: string,
+  identifier: string,
+): void => {
+  const { grid, column } = resolveFinalizationColumn(
+    spreadsheet,
+    worksheet,
+    identifier,
+  );
+  let pending = false;
+  for (const row of grid.slice(9)) {
+    const cell = row[column];
+    if (!cell) continue;
+    if (hasPendingColor(cell)) {
+      pending = true;
+      continue;
+    }
+    const hasValue = [cell.userEnteredValue, cell.effectiveValue].some(
+      (value) =>
+        Object.values(value ?? {}).some((item) => item != null && item !== ""),
+    );
+    const color =
+      cell.effectiveFormat?.backgroundColorStyle?.rgbColor ??
+      cell.effectiveFormat?.backgroundColor ??
+      cell.userEnteredFormat?.backgroundColor;
+    if (hasValue || (color && !hasEmptyShareColor(cell))) {
+      throw new Error(
+        "Only pending exports with purple shares can be removed; this column contains processed or non-purple shares.",
+      );
+    }
+  }
+  if (!pending) {
+    throw new Error(
+      "Only pending exports with purple shares can be removed; no purple participant cells were found.",
+    );
+  }
+};
+
 /** Confirms neither managed identity remains after deleting a run column. */
 export const assertPayoutFinalizationColumnRemoved = (
   spreadsheet: sheets_v4.Schema$Spreadsheet,
@@ -1943,7 +2136,9 @@ export const assertPayoutFinalizationColumnRemoved = (
   if (
     sheets.filter((sheet) => sheet.properties?.title === worksheet).length !== 1
   ) {
-    throw new Error("The payout worksheet could not be verified after deletion.");
+    throw new Error(
+      "The payout worksheet could not be verified after deletion.",
+    );
   }
   if (
     sheets.some(
@@ -1961,6 +2156,20 @@ export const assertPayoutFinalizationColumnRemoved = (
     );
   }
 };
+
+export const hasPayoutExportMarker = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  identifier: string,
+): boolean =>
+  (spreadsheet.sheets ?? []).some(
+    (sheet) =>
+      (sheet.developerMetadata ?? []).some(
+        (entry) =>
+          entry.metadataKey === PAYOUT_EXPORT_METADATA_KEY &&
+          entry.metadataValue === identifier,
+      ) ||
+      (sheetGrid(sheet)[4] ?? []).some((cell) => cell?.note === identifier),
+  );
 
 /** Indicates that a formula-backed payout amount has not produced a numeric result yet. */
 export class PayoutFinalizationAmountsNotReadyError extends Error {
@@ -2077,13 +2286,18 @@ const hasFinalShareColor = (
   );
 };
 
-const assertNoShareParticipantCellsEmpty = (grid: Grid, column: number): void => {
+const assertNoShareParticipantCellsEmpty = (
+  grid: Grid,
+  column: number,
+): void => {
   for (let row = 9; row < grid.length; row += 1) {
     const cell = grid[row]?.[column];
     const values = [cell?.userEnteredValue, cell?.effectiveValue];
     if (
       values.some((value) =>
-        Object.values(value ?? {}).some((entry) => entry != null && entry !== ""),
+        Object.values(value ?? {}).some(
+          (entry) => entry != null && entry !== "",
+        ),
       )
     ) {
       throw new Error(
@@ -2121,8 +2335,12 @@ export const assertPayoutFinalizationShareColors = (
   for (const member of members) {
     const row = participantRows.get(normalizeTag(member.discordTag));
     const colorName = status === "ready" ? "yellow" : "green";
-    const expectedColor = status === "ready" ? READY_SHARE_COLOR : NO_SHARE_COLOR;
-    if (row == null || !hasFinalShareColor(grid[row]?.[column], expectedColor)) {
+    const expectedColor =
+      status === "ready" ? READY_SHARE_COLOR : NO_SHARE_COLOR;
+    if (
+      row == null ||
+      !hasFinalShareColor(grid[row]?.[column], expectedColor)
+    ) {
       throw new Error(
         `The run share for @${normalizeTag(member.discordTag)} is not confirmed ${colorName}; update Google Sheets manually.`,
       );
@@ -2185,10 +2403,7 @@ export const readPayoutFinalizationShareAmounts = (
       );
     }
     const previousTotal = previousTotals?.get(member.userId);
-    if (
-      previousTotal != null &&
-      totalUnclaimed < previousTotal + thisRun - 1
-    ) {
+    if (previousTotal != null && totalUnclaimed < previousTotal + thisRun - 1) {
       throw new PayoutFinalizationAmountsNotReadyError(
         `The Combined Share Ready balance for @${tag} has not yet included this run.`,
       );

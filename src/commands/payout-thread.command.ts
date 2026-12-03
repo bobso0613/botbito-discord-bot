@@ -16,6 +16,7 @@ import {
 import { MAX_DISCORD_MESSAGE_LENGTH } from "../constants/signup.js";
 import type { Command } from "../types/command.js";
 import { ExpiringMap } from "../utils/signup-sheet.js";
+import { logger } from "../utils/logger.js";
 import {
   queuePayoutSheetOperation,
   syncPayoutExport,
@@ -462,6 +463,7 @@ const editRoster = async (
   } catch (error) {
     const rollbackErrors = await rollbackRosterChanges(thread, changes);
     if (rollbackErrors.length) {
+      logger.error("Roster edit and rollback failed:", error, rollbackErrors);
       throw new Error(
         `Could not apply the roster edit (${errorMessage(error)}), and ${rollbackErrors.length} rollback operation(s) failed. Repair the thread roster and membership manually before syncing Sheets.`,
       );
@@ -495,6 +497,62 @@ const requireShareEditor = async (
       "Only the original organizer or a member with Manage Server permission can edit this payout.",
     );
   }
+};
+
+export const resyncExportCommand: Command = {
+  data: new SlashCommandBuilder()
+    .setName("resyncexport")
+    .setDescription("Retry syncing this payout export to Google Sheets")
+    .addStringOption((option) =>
+      option
+        .setName("column")
+        .setDescription("Existing unlinked run column, e.g. G")
+        .setRequired(false),
+    ) as SlashCommandBuilder,
+  guildIds: PAYOUT_GUILD_IDS,
+  execute: async (interaction: ChatInputCommandInteraction) => {
+    await interaction.deferReply();
+    try {
+      await queuePayoutSheetOperation(async () => {
+        const { thread, starter } = await getSharePost(
+          interaction.guildId,
+          interaction.guild,
+          interaction.channel,
+          interaction.client.user?.id ?? null,
+        );
+        await requireShareEditor(
+          interaction.guildId!,
+          thread.id,
+          interaction.user.id,
+          interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild) ??
+            false,
+        );
+        if (!DISCORD_SETTINGS.payoutWorksheets?.[interaction.guildId!]) {
+          throw new Error("This server has no configured payout worksheet.");
+        }
+        const notice = await syncPayoutExport(
+          interaction.guild!,
+          thread.id,
+          undefined,
+          {
+            identifier: starter.content.trimEnd().split("\n").at(-1)!,
+            column:
+              interaction.options.getString("column")?.trim() || undefined,
+          },
+        );
+        await interaction.editReply({
+          content: notice,
+          allowedMentions: { parse: [] },
+        });
+      });
+    } catch (error) {
+      logger.error("Could not resync export:", error);
+      await interaction.editReply({
+        content: `Could not resync export: ${errorMessage(error)}`,
+        allowedMentions: { parse: [] },
+      });
+    }
+  },
 };
 
 /**
@@ -565,6 +623,7 @@ export const changeShareVendorCommand: Command = {
         });
       });
     } catch (error) {
+      logger.error("Could not update vendor:", error);
       await interaction.editReply(
         `Could not update vendor: ${errorMessage(error)}`,
       );
@@ -625,6 +684,7 @@ export const changeShareParticipantsCommand: Command = {
         `${template}\nPaste the updated party and participant lines in one or more messages in this thread. Send \`done\` when the complete roster has been submitted. The participant total will be recalculated from unique user mentions.`,
       );
     } catch (error) {
+      logger.error("Could not prepare participant edit:", error);
       await interaction.editReply(
         `Could not prepare participant edit: ${errorMessage(error)}`,
       );
@@ -710,6 +770,7 @@ export const handleShareParticipantsMessage = async (
       );
     });
   } catch (error) {
+    logger.error("Could not update roster:", error);
     await message.reply(`Could not update roster: ${errorMessage(error)}`);
   }
 };

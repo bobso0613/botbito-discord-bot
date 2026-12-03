@@ -434,7 +434,11 @@ describe("/stats command", () => {
   });
 
   it("returns a mention-safe error message when the stats service rejects", async () => {
-    getPayoutStats.mockRejectedValueOnce(new Error("Sheet failed <@123>"));
+    const error = new Error("Sheet failed <@123>");
+    const log = jest
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    getPayoutStats.mockRejectedValueOnce(error);
     const interaction = createInteraction();
 
     await statsCommand.execute(interaction as never);
@@ -443,6 +447,11 @@ describe("/stats command", () => {
       content: "Could not load statistics: Sheet failed <@123>",
       allowedMentions: { parse: [] },
     });
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining("Could not load statistics:"),
+      error,
+    );
+    log.mockRestore();
   });
 
   it("uses yellow for Share Ready statistics", async () => {

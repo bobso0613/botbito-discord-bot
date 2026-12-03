@@ -343,6 +343,7 @@ const handleChatInputCommandInteraction = async (
     if (isUnknownInteractionError(error)) {
       logger.warn(
         `command=/${interaction.commandName} status=expired interactionId=${interaction.id} guildId=${interaction.guildId ?? "direct-message"} userId=${interaction.user.id}`,
+        error,
       );
       return;
     }

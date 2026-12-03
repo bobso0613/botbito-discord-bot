@@ -62,6 +62,7 @@ describe("replyWithFailureMessage", () => {
       expect(send).toHaveBeenCalledTimes(1);
       expect(logWarning).toHaveBeenCalledWith(
         "Interaction expired while sending error response: interactionId=interaction-id",
+        error,
       );
       expect(logError).not.toHaveBeenCalled();
     },

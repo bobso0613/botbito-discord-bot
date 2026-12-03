@@ -53,6 +53,7 @@ jest.unstable_mockModule("./signup-export.service.js", () => ({
 }));
 const {
   finalizePayoutExport,
+  removePayoutExportColumn,
   PayoutSheetNoWriteAttemptError,
   queuePayoutSheetOperation,
   syncPayoutExport,
@@ -219,6 +220,224 @@ describe("payout Sheets synchronization", () => {
     save.mockResolvedValue();
   });
 
+  it("links an explicitly selected matching column and confirms it before syncing history", async () => {
+    const existing = grid(true);
+    existing.sheets![0]!.developerMetadata = [];
+    entry.sheetsSync!.mode = "roster";
+    entry.sheetsSync!.createIfMissing = false;
+    readPayoutSpreadsheet
+      .mockResolvedValueOnce(existing)
+      .mockResolvedValueOnce(grid(true));
+
+    const notice = await syncPayoutExport(
+      guild() as never,
+      "thread",
+      undefined,
+      {
+        identifier: "one",
+        column: "G",
+      },
+    );
+
+    expect(notice).toContain("Google Sheets updated");
+    expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(1);
+    expect(writePayoutSpreadsheet.mock.calls[0]![0]).toEqual([
+      expect.objectContaining({ createDeveloperMetadata: expect.anything() }),
+    ]);
+    expect(entry.sheetsSync!.status).toBe("synced");
+  });
+
+  it("confirms duplicate metadata for the same column without writing another link", async () => {
+    const existing = grid(true);
+    const metadata = existing.sheets![0]!.developerMetadata!;
+    metadata.push(structuredClone(metadata[0]!));
+    entry.sheetsSync!.mode = "roster";
+    entry.sheetsSync!.createIfMissing = false;
+    readPayoutSpreadsheet.mockResolvedValue(existing);
+
+    const notice = await syncPayoutExport(
+      guild() as never,
+      "thread",
+      undefined,
+      { identifier: "one", column: "G" },
+    );
+
+    expect(notice).toContain("Google Sheets updated");
+    expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+    expect(entry.sheetsSync!.status).toBe("synced");
+  });
+
+  it("does not mark an unconfirmed link as synced and retries without duplicating metadata", async () => {
+    const existing = grid(true);
+    existing.sheets![0]!.developerMetadata = [];
+    entry.sheetsSync!.mode = "roster";
+    entry.sheetsSync!.createIfMissing = false;
+    readPayoutSpreadsheet
+      .mockResolvedValueOnce(existing)
+      .mockResolvedValueOnce(existing);
+
+    const first = await syncPayoutExport(
+      guild() as never,
+      "thread",
+      undefined,
+      {
+        identifier: "one",
+        column: "G",
+      },
+    );
+    expect(first).toContain("link was not confirmed");
+    expect(entry.sheetsSync!.status).toBe("pending");
+    readPayoutSpreadsheet.mockResolvedValue(grid(true));
+    const second = await syncPayoutExport(
+      guild() as never,
+      "thread",
+      undefined,
+      {
+        identifier: "one",
+        column: "G",
+      },
+    );
+    expect(second).toContain("Google Sheets updated");
+    expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(1);
+    expect(entry.sheetsSync!.status).toBe("synced");
+  });
+
+  it("does not repeat a timed-out metadata write until the link is visible", async () => {
+    const existing = grid(true);
+    existing.sheets![0]!.developerMetadata = [];
+    readPayoutSpreadsheet.mockResolvedValue(existing);
+    writePayoutSpreadsheet.mockRejectedValueOnce(new Error("timeout"));
+    const recovery = { identifier: "one", column: "G" };
+
+    await syncPayoutExport(guild() as never, "thread", undefined, recovery);
+    const retry = await syncPayoutExport(
+      guild() as never,
+      "thread",
+      undefined,
+      recovery,
+    );
+    expect(retry).toContain("previous column link is not confirmed");
+    expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(1);
+    expect(entry.sheetsSync!.status).toBe("pending");
+
+    readPayoutSpreadsheet.mockResolvedValue(grid(true));
+    const confirmed = await syncPayoutExport(
+      guild() as never,
+      "thread",
+      undefined,
+      recovery,
+    );
+    expect(confirmed).toContain("Google Sheets updated");
+    expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(1);
+    expect(entry.sheetsSync!.status).toBe("synced");
+  });
+
+  it.each(["F", "H", "not a column"])(
+    "does not link a mismatched column %s",
+    async (column) => {
+      const existing = grid(true);
+      existing.sheets![0]!.developerMetadata = [];
+      readPayoutSpreadsheet.mockResolvedValue(existing);
+      const notice = await syncPayoutExport(
+        guild() as never,
+        "thread",
+        undefined,
+        { identifier: "one", column },
+      );
+      expect(notice).toContain("not confirmed");
+      expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+      expect(entry.sheetsSync!.status).toBe("pending");
+    },
+  );
+
+  it.each(["vendor", "roster", "note", "metadata"])(
+    "refuses to link a column with mismatched %s",
+    async (mismatch) => {
+      const existing = grid(true);
+      const sheet = existing.sheets![0]!;
+      sheet.developerMetadata = [];
+      const rows = sheet.data![0]!.rowData!;
+      if (mismatch === "vendor") {
+        rows[6]!.values![6]!.userEnteredValue = { stringValue: "Other" };
+      } else if (mismatch === "roster") {
+        rows[9]!.values![6] = { userEnteredValue: { numberValue: 100 } };
+      } else if (mismatch === "note") {
+        rows[4]!.values![6]!.note = "another export";
+      } else {
+        sheet.developerMetadata = [
+          {
+            metadataKey: PAYOUT_EXPORT_METADATA_KEY,
+            metadataValue: "other",
+            location: {
+              dimensionRange: {
+                sheetId: 1,
+                dimension: "COLUMNS",
+                startIndex: 6,
+                endIndex: 7,
+              },
+            },
+          },
+        ];
+      }
+      readPayoutSpreadsheet.mockResolvedValue(existing);
+      const notice = await syncPayoutExport(
+        guild() as never,
+        "thread",
+        undefined,
+        {
+          identifier: "one",
+          column: "G",
+        },
+      );
+      expect(notice).toContain("not confirmed");
+      expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+      expect(entry.sheetsSync!.status).toBe("pending");
+    },
+  );
+
+  it("blocks column recovery when roster delivery is incomplete or finalization started", async () => {
+    entry.sheetsSync!.deliveryIncomplete = true;
+    const incomplete = await syncPayoutExport(
+      guild() as never,
+      "thread",
+      undefined,
+      {
+        identifier: "one",
+        column: "G",
+      },
+    );
+    expect(incomplete).toContain("roster delivery was incomplete");
+    entry.sheetsSync!.deliveryIncomplete = false;
+    entry.shareFinalization = { status: "ready", sheets: "pending" };
+    const finalized = await syncPayoutExport(
+      guild() as never,
+      "thread",
+      undefined,
+      {
+        identifier: "one",
+        column: "G",
+      },
+    );
+    expect(finalized).toContain("finalized");
+    expect(readPayoutSpreadsheet).not.toHaveBeenCalled();
+    expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+  });
+
+  it("rejects a recovery when the starter identifier differs from history", async () => {
+    const notice = await syncPayoutExport(
+      guild() as never,
+      "thread",
+      undefined,
+      {
+        identifier: "different",
+        column: "G",
+      },
+    );
+    expect(notice).toContain("does not match saved Sheets history");
+    expect(readPayoutSpreadsheet).not.toHaveBeenCalled();
+    expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+  });
+
   it("blocks export and vendor sync after finalization intent is saved", async () => {
     entry.shareFinalization = { status: "cancelled", sheets: "confirmed" };
 
@@ -235,8 +454,12 @@ describe("payout Sheets synchronization", () => {
   it("finalizes by exact metadata and never retries an uncertain status write", async () => {
     const managedSnapshot = snapshot();
     managedSnapshot.status = "synced";
+    const linkedSheet = grid(true);
+    linkedSheet.sheets![0]!.data![0]!.rowData![9]!.values![6] = {
+      userEnteredValue: { formulaValue: "=SOME_CUSTOM_FORMULA()" },
+    };
     readPayoutSpreadsheet
-      .mockResolvedValueOnce(grid(true))
+      .mockResolvedValueOnce(linkedSheet)
       .mockResolvedValueOnce(grid(false));
 
     await finalizePayoutExport(
@@ -286,6 +509,96 @@ describe("payout Sheets synchronization", () => {
     expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(writesBeforeRetry);
   });
 
+  it("removes only the identified column regardless of its formulas", async () => {
+    const linked = grid(true);
+    linked.sheets![0]!.data![0]!.rowData![9]!.values![6] = {
+      ...buildPendingShareCell(6, 1),
+      userEnteredValue: { formulaValue: "=CUSTOM()" },
+    };
+    readPayoutSpreadsheet
+      .mockResolvedValueOnce(linked)
+      .mockResolvedValueOnce(grid(false));
+    await removePayoutExportColumn("FSN 2026", "one");
+    expect(writePayoutSpreadsheet).toHaveBeenCalledWith([
+      {
+        deleteDimension: {
+          range: {
+            sheetId: 1,
+            dimension: "COLUMNS",
+            startIndex: 6,
+            endIndex: 7,
+          },
+        },
+      },
+    ]);
+  });
+
+  it("leaves unmarked columns untouched and rejects ambiguous markers", async () => {
+    await expect(removePayoutExportColumn("FSN 2026", "one")).rejects.toThrow(
+      "pending status cannot be verified",
+    );
+    expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+    const linked = grid(true);
+    const metadata = linked.sheets![0]!.developerMetadata!;
+    metadata.push({
+      ...metadata[0],
+      location: {
+        dimensionRange: {
+          sheetId: 1,
+          dimension: "COLUMNS",
+          startIndex: 5,
+          endIndex: 6,
+        },
+      },
+    });
+    readPayoutSpreadsheet.mockResolvedValueOnce(linked);
+    await expect(
+      removePayoutExportColumn("FSN 2026", "one"),
+    ).rejects.toBeInstanceOf(PayoutSheetNoWriteAttemptError);
+    expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["ready", READY_SHARE_COLOR],
+    ["distributed", NO_SHARE_COLOR],
+  ])(
+    "rejects %s and mixed processed shares before any write",
+    async (_status, color) => {
+      const linked = grid(true);
+      const rows = linked.sheets![0]!.data![0]!.rowData!;
+      rows[10]!.values![6] = {
+        userEnteredValue: { formulaValue: "=CUSTOM()" },
+        effectiveFormat: { backgroundColor: color },
+      };
+      readPayoutSpreadsheet.mockResolvedValue(linked);
+      await expect(removePayoutExportColumn("FSN 2026", "one")).rejects.toThrow(
+        "non-purple shares",
+      );
+      expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects an export with no purple participant cells", async () => {
+    const linked = grid(true);
+    linked.sheets![0]!.data![0]!.rowData![9]!.values![6] = {};
+    readPayoutSpreadsheet.mockResolvedValue(linked);
+    await expect(removePayoutExportColumn("FSN 2026", "one")).rejects.toThrow(
+      "no purple participant cells",
+    );
+    expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+  });
+
+  it("does not claim removal when the marker remains after a write", async () => {
+    readPayoutSpreadsheet.mockResolvedValue(grid(true));
+    await expect(removePayoutExportColumn("FSN 2026", "one")).rejects.toThrow(
+      "still present",
+    );
+    expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(1);
+    await expect(
+      queuePayoutSheetOperation(async () => undefined),
+    ).rejects.toThrow("uncertain Sheets outcome");
+  });
+
   it("marks validation failures before the first Sheets write as safe to retry", async () => {
     const managedSnapshot = snapshot();
     managedSnapshot.status = "synced";
@@ -326,7 +639,9 @@ describe("payout Sheets synchronization", () => {
           managedSnapshot,
           "cancelled",
         ),
-      ).rejects.toThrow(remaining === "read failure" ? "read failed" : "still present");
+      ).rejects.toThrow(
+        remaining === "read failure" ? "read failed" : "still present",
+      );
       expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(1);
       expect(readPayoutSpreadsheet).toHaveBeenCalledTimes(2);
     },
@@ -337,7 +652,8 @@ describe("payout Sheets synchronization", () => {
     async (stage) => {
       const managedSnapshot = { ...snapshot(), status: "synced" as const };
       const cleared = grid(true);
-      const participant = cleared.sheets![0]!.data![0]!.rowData![9]!.values![6]!;
+      const participant =
+        cleared.sheets![0]!.data![0]!.rowData![9]!.values![6]!;
       delete participant.userEnteredValue;
       delete participant.effectiveValue;
       readPayoutSpreadsheet.mockResolvedValue(cleared);
@@ -348,8 +664,10 @@ describe("payout Sheets synchronization", () => {
       }
       writePayoutSpreadsheet.mockImplementation(async (requests) => {
         if (
-          (stage === "insert" && requests.some((request) => request.insertDimension)) ||
-          (stage === "delete" && requests.some((request) => request.deleteDimension))
+          (stage === "insert" &&
+            requests.some((request) => request.insertDimension)) ||
+          (stage === "delete" &&
+            requests.some((request) => request.deleteDimension))
         ) {
           throw new Error("write failed");
         }
@@ -362,25 +680,35 @@ describe("payout Sheets synchronization", () => {
           managedSnapshot,
           "done-no-share",
         ),
-      ).rejects.toThrow('Temporary column H may remain beside the run in "FSN 2026"');
+      ).rejects.toThrow(
+        'Temporary column H may remain beside the run in "FSN 2026"',
+      );
     },
   );
 
   it("rejects no-share amounts before any Sheets write", async () => {
     readPayoutSpreadsheet.mockResolvedValue(grid(true));
     const operation = finalizePayoutExport(
-      "FSN 2026", "499171225046876170", "thread",
-      { ...snapshot(), status: "synced" }, "done-no-share",
+      "FSN 2026",
+      "499171225046876170",
+      "thread",
+      { ...snapshot(), status: "synced" },
+      "done-no-share",
     );
-    await expect(operation).rejects.toBeInstanceOf(PayoutSheetNoWriteAttemptError);
-    await expect(operation).rejects.toThrow("Clear participant cell G10 manually");
+    await expect(operation).rejects.toBeInstanceOf(
+      PayoutSheetNoWriteAttemptError,
+    );
+    await expect(operation).rejects.toThrow(
+      "Clear participant cell G10 manually",
+    );
     expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
   });
 
   it("writes and verifies green, not yellow, for Done (no share)", async () => {
     const managedSnapshot = { ...snapshot(), status: "synced" as const };
     const spreadsheet = grid(true);
-    const participant = spreadsheet.sheets![0]!.data![0]!.rowData![9]!.values![6]!;
+    const participant =
+      spreadsheet.sheets![0]!.data![0]!.rowData![9]!.values![6]!;
     delete participant.userEnteredValue;
     delete participant.effectiveValue;
     readPayoutSpreadsheet.mockResolvedValue(spreadsheet);
@@ -388,9 +716,9 @@ describe("payout Sheets synchronization", () => {
       for (const request of requests) {
         const update = request.updateCells;
         if (!update) continue;
-        const cell = spreadsheet.sheets![0]!.data![0]!.rowData![
-          update.start!.rowIndex!
-        ]!.values![update.start!.columnIndex!]!;
+        const cell =
+          spreadsheet.sheets![0]!.data![0]!.rowData![update.start!.rowIndex!]!
+            .values![update.start!.columnIndex!]!;
         cell.userEnteredFormat = update.rows![0]!.values![0]!.userEnteredFormat;
         cell.effectiveFormat = cell.userEnteredFormat;
       }
@@ -405,8 +733,9 @@ describe("payout Sheets synchronization", () => {
         "done-no-share",
       ),
     ).resolves.toMatchObject({ shareAmounts: [] });
-    const color = spreadsheet.sheets![0]!.data![0]!.rowData![9]!.values![6]!
-      .effectiveFormat!.backgroundColor;
+    const color =
+      spreadsheet.sheets![0]!.data![0]!.rowData![9]!.values![6]!
+        .effectiveFormat!.backgroundColor;
     expect(color).toEqual({ red: 0, green: 1, blue: 0 });
     expect(color).toEqual(NO_SHARE_COLOR);
     expect(color).not.toEqual(READY_SHARE_COLOR);
@@ -415,7 +744,8 @@ describe("payout Sheets synchronization", () => {
 
   it("does not confirm no-share if a participant amount reappears after the writes", async () => {
     const spreadsheet = grid(true);
-    const participant = spreadsheet.sheets![0]!.data![0]!.rowData![9]!.values![6]!;
+    const participant =
+      spreadsheet.sheets![0]!.data![0]!.rowData![9]!.values![6]!;
     delete participant.userEnteredValue;
     delete participant.effectiveValue;
     readPayoutSpreadsheet.mockResolvedValue(spreadsheet);
@@ -426,10 +756,15 @@ describe("payout Sheets synchronization", () => {
       }
     });
 
-    await expect(finalizePayoutExport(
-      "FSN 2026", "499171225046876170", "thread",
-      { ...snapshot(), status: "synced" }, "done-no-share",
-    )).rejects.toThrow("Clear participant cell G10 manually");
+    await expect(
+      finalizePayoutExport(
+        "FSN 2026",
+        "499171225046876170",
+        "thread",
+        { ...snapshot(), status: "synced" },
+        "done-no-share",
+      ),
+    ).rejects.toThrow("Clear participant cell G10 manually");
     expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(3);
   });
 
@@ -571,9 +906,10 @@ describe("payout Sheets synchronization", () => {
         rows[9]!.values![6]!.effectiveFormat = {
           backgroundColor: READY_SHARE_COLOR,
         };
-        rows[5]!.values![6] = state === "loading"
-          ? { effectiveValue: { stringValue: "Loading..." } }
-          : {};
+        rows[5]!.values![6] =
+          state === "loading"
+            ? { effectiveValue: { stringValue: "Loading..." } }
+            : {};
         const ready = structuredClone(loading);
         ready.sheets![0]!.data![0]!.rowData![5]!.values![6] = {
           effectiveValue: { numberValue: 175_000 },
@@ -610,8 +946,9 @@ describe("payout Sheets synchronization", () => {
     try {
       const managedSnapshot = { ...snapshot(), status: "synced" as const };
       const initial = grid(true);
-      initial.sheets![1]!.data![0]!.rowData![2]!.values![2]!.effectiveValue =
-        { numberValue: 150_000 };
+      initial.sheets![1]!.data![0]!.rowData![2]!.values![2]!.effectiveValue = {
+        numberValue: 150_000,
+      };
       const updated = grid(true);
       const rows = updated.sheets![0]!.data![0]!.rowData!;
       rows[9]!.values![6]!.userEnteredFormat = {
@@ -632,7 +969,9 @@ describe("payout Sheets synchronization", () => {
         managedSnapshot,
         "ready",
       );
-      const rejection = expect(result).rejects.toThrow("must be evaluated numbers");
+      const rejection = expect(result).rejects.toThrow(
+        "must be evaluated numbers",
+      );
       await jest.runAllTimersAsync();
       await rejection;
       expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(3);
@@ -657,8 +996,8 @@ describe("payout Sheets synchronization", () => {
         runCell.userEnteredFormat = { backgroundColor: READY_SHARE_COLOR };
         runCell.effectiveFormat = { backgroundColor: READY_SHARE_COLOR };
         if (balanceState === "unevaluated") {
-          updatedSpreadsheet.sheets![1]!.data![0]!.rowData![2]!.values![2]!
-            .effectiveValue = { stringValue: "Loading..." };
+          updatedSpreadsheet.sheets![1]!.data![0]!.rowData![2]!.values![2]!.effectiveValue =
+            { stringValue: "Loading..." };
         }
         readPayoutSpreadsheet
           .mockResolvedValue(updatedSpreadsheet)
@@ -918,7 +1257,11 @@ describe("payout Sheets synchronization", () => {
 
   it("reports mapped history save failures with the stale-history warning", async () => {
     entry.sheetsSync!.status = "synced";
-    save.mockRejectedValueOnce(new Error("disk failure"));
+    const error = new Error("disk failure");
+    const log = jest
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    save.mockRejectedValueOnce(error);
 
     const notice = await syncPayoutExport(guild() as never, "thread", {
       contents: ["edited roster"],
@@ -932,6 +1275,11 @@ describe("payout Sheets synchronization", () => {
     expect(notice).toContain("contact an administrator");
     expect(notice).toContain("Google Sheets was not confirmed updated");
     expect(notice).toContain("Please update Google Sheets manually");
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining("Could not synchronize payout export:"),
+      error,
+    );
+    log.mockRestore();
     expect(readPayoutSpreadsheet).not.toHaveBeenCalled();
     expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
   });

@@ -19,6 +19,7 @@ import {
 } from "../services/guild-settings.service.js";
 import { publishGuildScheduleAnnouncement } from "../services/guild-schedule-announcement.service.js";
 import { getInteractionContext } from "../utils/interaction-context.js";
+import { logger } from "../utils/logger.js";
 import type { Command } from "../types/command.js";
 import type { GuildSettings } from "../types/discord-settings.js";
 import type { InstanceType } from "../constants/cooldowns.js";
@@ -216,6 +217,7 @@ const replyWithError = async (
   error: unknown,
   fallback: string,
 ): Promise<void> => {
+  logger.error("Could not update guild settings:", error);
   await interaction.reply({
     content: error instanceof Error ? error.message : fallback,
     flags: MessageFlags.Ephemeral,
@@ -250,7 +252,10 @@ const handleSetPayoutChannel = async (
   const selectedChannel = interaction.options.getChannel("channel", true);
   const channel = await guild.channels
     .fetch(selectedChannel.id)
-    .catch(() => null);
+    .catch((error: unknown) => {
+      logger.warn("Could not fetch the configured payout channel:", error);
+      return null;
+    });
   if (channel?.type !== ChannelType.GuildForum) {
     await interaction.reply({
       content: "Select a forum channel in this server.",

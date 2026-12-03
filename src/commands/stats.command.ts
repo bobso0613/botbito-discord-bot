@@ -20,6 +20,7 @@ import type { InteractionContext } from "../types/interaction-context.js";
 import type { PayoutStats, StatsAmount, StatsView } from "../types/stats.js";
 import { getDisplayNameByDiscordTag } from "../utils/guild-members.js";
 import { getInteractionContext } from "../utils/interaction-context.js";
+import { logger } from "../utils/logger.js";
 
 const unavailableMessage =
   "This command is not available in this server because it has no configured payout data.";
@@ -174,6 +175,7 @@ export const statsCommand: Command = {
         ...(displayNameByDiscordTag ? { displayNameByDiscordTag } : {}),
       });
     } catch (error) {
+      logger.error("Could not load statistics:", error);
       const message = error instanceof Error ? error.message : String(error);
       await interaction.editReply({
         content: `Could not load statistics: ${message.slice(0, 250)}`,

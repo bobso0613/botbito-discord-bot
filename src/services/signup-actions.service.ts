@@ -25,6 +25,7 @@ import {
   formatSignupSchedule,
 } from "../templates/signup-sheet.template.js";
 import type { SignupSheet } from "../types/signup-sheet.js";
+import { logger } from "../utils/logger.js";
 import {
   ExpiringMap,
   formatSlotLabel,
@@ -244,7 +245,10 @@ export const publishToChannel = async (
     (interaction.channelId && interaction.client?.channels
       ? await interaction.client.channels
           .fetch(interaction.channelId)
-          .catch(() => null)
+          .catch((error: unknown) => {
+            logger.warn("Could not find signup channel:", error);
+            return null;
+          })
       : null);
 
   if (
@@ -256,11 +260,17 @@ export const publishToChannel = async (
       channel as { send: (options: unknown) => Promise<Message> }
     )
       .send(response)
-      .catch(() => null)) as Message | null;
+      .catch((error: unknown) => {
+        logger.error("Could not publish signup sheet to channel:", error);
+        return null;
+      })) as Message | null;
   } else if (typeof interaction.followUp === "function") {
     sentMessage = (await interaction
       .followUp(response)
-      .catch(() => null)) as Message | null;
+      .catch((error: unknown) => {
+        logger.error("Could not publish signup sheet follow-up:", error);
+        return null;
+      })) as Message | null;
   }
 
   if (sentMessage?.id) {

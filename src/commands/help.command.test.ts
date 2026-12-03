@@ -147,6 +147,25 @@ describe("help command", () => {
       ],
     },
     {
+      command: "/resyncexport",
+      expected: [
+        "Manage Server",
+        "exact roster",
+        "export metadata",
+        "**column** (optional)",
+      ],
+    },
+    {
+      command: "/removeexport",
+      expected: [
+        "Manage Server",
+        "Export ID",
+        "regardless of formulas",
+        "Yes/No",
+        "DMs",
+      ],
+    },
+    {
       command: "/set share status",
       expected: [
         "Ready for distribution",
@@ -293,6 +312,8 @@ describe("help command", () => {
     );
     expect(payout?.value).toContain("/changesharevendor");
     expect(payout?.value).toContain("/changeshareparticipants");
+    expect(payout?.value).toContain("/resyncexport");
+    expect(payout?.value).toContain("/removeexport");
     for (const field of embeds[0]?.data.fields ?? []) {
       expect(field.value.length).toBeLessThanOrEqual(1024);
     }

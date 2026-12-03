@@ -5,6 +5,7 @@ import {
   type ChatInputCommandInteraction,
 } from "discord.js";
 import { updateUserNotificationSetting } from "../services/guild-settings.service.js";
+import { logger } from "../utils/logger.js";
 
 /** DM-producing actions whose participant delivery checks this preference. */
 export const notificationControlledActions = ["/set share status"] as const;
@@ -64,6 +65,7 @@ export const setNotificationSetting = async (
       allowedMentions: { parse: [] },
     });
   } catch (error) {
+    logger.error("Could not set notification settings:", error);
     const message = error instanceof Error ? error.message : String(error);
     await interaction.editReply({
       content: `Could not set notification settings: ${message.slice(0, 250)}`,

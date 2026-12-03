@@ -46,6 +46,7 @@ import {
 import { getSignupSheet } from "../services/signup-sheet.service.js";
 import type { Command } from "../types/command.js";
 import type { SignupSheet } from "../types/signup-sheet.js";
+import { logger } from "../utils/logger.js";
 import {
   getInvokingUserSlot,
   getRosterPrompt,
@@ -244,7 +245,8 @@ const sendDirectMessagePing = async (
           const user = await interaction.client.users.fetch(id);
           await user.send({ content: formatPingContent(`<@${id}>`) });
           return null;
-        } catch {
+        } catch (error) {
+          logger.warn(`Could not send signup ping DM to ${id}:`, error);
           return id;
         }
       }),

@@ -604,10 +604,32 @@ export const COMMAND_GUIDE: ReadonlyArray<{
     emoji: "👥",
   },
   {
+    name: "/resyncexport",
+    summary: "Retry this payout thread's Sheets sync.",
+    description:
+      "In a bot-generated payout thread, the original organizer or a member with Manage Server can retry synchronization. For an unlinked managed export, optionally select an existing run column after manually updating the sheet. The title, vendor, pending formulas and exact roster must match; only export metadata is added. No columns are guessed, and unmanaged exports or finalized runs cannot be recovered this way.",
+    emoji: "🔄",
+    parameters: [
+      {
+        name: "column",
+        description: "Existing run column letter for explicit linking, e.g. G",
+        required: false,
+      },
+    ],
+  },
+  {
+    name: "/removeexport",
+    summary:
+      "Permanently remove a pending payout export and its linked column.",
+    description:
+      "In a bot-generated payout thread, the original organizer or a member with Manage Server can permanently remove the thread and its exact Export ID column, regardless of formulas, only while its participant shares are pending purple. Finalized, mixed-color, or unlinked exports cannot be removed. A private Yes/No confirmation is required. The invoker and payout contact receive DMs, and the signup channel is notified when available. Uncertain Sheets results require manual review.",
+    emoji: "🗑️",
+  },
+  {
     name: "/set share status",
     summary: "Finalize a payout run as ready, no share, or cancelled.",
     description:
-      "In a pending bot-generated payout thread, only the original organizer or a member with Manage Server can set Ready for distribution, Done (no share), or Cancelled. Requires a complete managed export with a confirmed Sheets sync; sync pending/failed exports with `/export` first. Ready marks purple cells in the exact Export ID column yellow, inserts and removes an adjacent blank column in separate writes to recalculate custom formulas, verifies the colors and evaluated balances, then DMs unique current participants with a claimable embed. Done (no share) sends no DMs; the organizer must manually adjust amounts and formulas, and amounts may appear claimable until corrected. Cancelled deletes only that run column. The public response names the status and sheet column; the thread is locked. Unconfirmed Sheets changes require manual correction; Ready DMs are skipped. Interrupted DMs are not resent automatically. Requires Manage Threads and Send Messages in Threads.",
+      "In a pending bot-generated payout thread, only the original organizer or a member with Manage Server can set Ready for distribution, Done (no share), or Cancelled. Requires a complete managed export with a confirmed Sheets sync; sync pending/failed exports with `/resyncexport` first. Ready marks purple cells in the exact Export ID column yellow, inserts and removes an adjacent blank column in separate writes to recalculate custom formulas, verifies the colors and evaluated balances, then DMs unique current participants with a claimable embed. Done (no share) sends no DMs; the organizer must manually adjust amounts and formulas, and amounts may appear claimable until corrected. Cancelled deletes only that run column. The public response names the status and sheet column; the thread is locked. Unconfirmed Sheets changes require manual correction; Ready DMs are skipped. Interrupted DMs are not resent automatically. Requires Manage Threads and Send Messages in Threads.",
     emoji: "✅",
     parameters: [
       {

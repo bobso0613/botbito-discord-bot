@@ -25,6 +25,7 @@ import { buildReadyShareStatusEmbed } from "../templates/payout.template.js";
 import type { InteractionContext } from "../types/interaction-context.js";
 import { formatZeny } from "../utils/format-zeny.js";
 import { getUserNotificationSettings } from "./guild-settings.service.js";
+import { logger } from "../utils/logger.js";
 
 const finalizationQueues = new Map<string, Promise<void>>();
 
@@ -210,7 +211,8 @@ const deliverReadyMessages = async (
         },
       });
       dmDeliveries[userId] = "sent";
-    } catch {
+    } catch (error) {
+      logger.warn(`Could not send share status DM to ${userId}:`, error);
       dmDeliveries[userId] = "failed";
     }
     await save();
@@ -261,6 +263,7 @@ const publishReport = async (
       report.messageId = message.id;
       await save();
     } catch (error) {
+      logger.error(`Could not publish ${label}:`, error);
       report.status = "failed";
       await save();
       return `The ${label} could not be confirmed: ${safeError(error)}. Check the thread and publish the result manually.`;
@@ -410,6 +413,9 @@ const validateFinalizationEntry = (
   guildId: string,
   starterContent: string,
 ): string => {
+  if (entry.removal) {
+    throw new Error("This payout is being removed; finalization is disabled.");
+  }
   const snapshot = entry.sheetsSync;
   if (!snapshot) {
     throw new Error(
@@ -435,7 +441,7 @@ const validateFinalizationEntry = (
   }
   if (snapshot.status !== "synced") {
     throw new Error(
-      "This managed export has not successfully synchronized. Run `/export` and wait for a confirmed Sheets sync before setting its status.",
+      "This managed export has not successfully synchronized. Run `/resyncexport` in this thread and wait for a confirmed Sheets sync before setting its status.",
     );
   }
   return worksheet;
@@ -519,6 +525,7 @@ const finalizeSheets = async (
     await save();
     return null;
   } catch (error) {
+    logger.error("Could not finalize payout in Google Sheets:", error);
     if (error instanceof PayoutSheetNoWriteAttemptError) {
       state.sheets = "pending";
       const notice = `Google Sheets was not changed (${safeError(error)}). No status was selected; edits and export sync remain available. Correct the sheet issue and select a status again.`;
@@ -549,7 +556,8 @@ const updateThreadTitle = async (
     state.titleUpdated = true;
     await save();
     return false;
-  } catch {
+  } catch (error) {
+    logger.warn("Could not update payout thread title:", error);
     return true;
   }
 };
@@ -575,6 +583,7 @@ const lockThread = async (
     await save();
     return null;
   } catch (error) {
+    logger.warn("Could not lock payout thread:", error);
     return `The result was published, but the thread could not be locked (${safeError(error)}). Ask a server manager to lock it.`;
   }
 };

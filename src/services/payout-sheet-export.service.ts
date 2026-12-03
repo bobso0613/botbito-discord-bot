@@ -12,8 +12,10 @@ import type {
 } from "../types/payout-sheet-export.js";
 import {
   assertPayoutFinalizationShareColors,
+  assertPayoutExportPending,
   assertPayoutFinalizationColumnRemoved,
   getPayoutFinalizationColumnName,
+  hasPayoutExportMarker,
   isPayoutSnapshotApplied,
   PayoutFinalizationAmountsNotReadyError,
   readPayoutFinalizationShareAmounts,
@@ -21,6 +23,7 @@ import {
   readPayoutCombinedShareReadyAmounts,
   planPayoutSheetFinalization,
   planPayoutSheetExport,
+  planPayoutColumnLink,
   payoutColumnLabel,
   requiresPayoutIdentityMigration,
 } from "../utils/payout-sheet-export.js";
@@ -35,6 +38,7 @@ import {
   getExportInstanceTypes,
 } from "../utils/signup-export.js";
 import { getExportRosterUserIds } from "../utils/signup-export-roster.js";
+import { logger } from "../utils/logger.js";
 import {
   readPayoutSpreadsheet,
   writePayoutSpreadsheet,
@@ -45,10 +49,12 @@ const spreadsheetQueues = new Map<string, Promise<void>>();
 interface UncertainWrite {
   threadId: string;
   snapshot: PayoutSheetSnapshot;
-  operation: "export" | "finalization";
+  operation: "export" | "finalization" | "link";
+  column?: string;
 }
 
 const uncertainWrites = new Map<string, UncertainWrite>();
+const uncertainRemovals = new Set<string>();
 const READY_AMOUNT_READ_ATTEMPTS = 8;
 const READY_AMOUNT_READ_INTERVAL_MS = 2_000;
 
@@ -136,7 +142,14 @@ export const queuePayoutSheetOperation = <Result>(
 ): Promise<Result> => {
   const key = spreadsheetQueueKey();
   const previous = spreadsheetQueues.get(key) ?? Promise.resolve();
-  const operation = previous.then(action);
+  const operation = previous.then(() => {
+    if (uncertainRemovals.has(key)) {
+      throw new Error(
+        "A payout removal has an uncertain Sheets outcome; inspect the spreadsheet and restart the bot after resolving it.",
+      );
+    }
+    return action();
+  });
   spreadsheetQueues.set(
     key,
     operation.then(
@@ -255,6 +268,7 @@ const updatePayoutSheetStarter = async (
     return notice;
   } catch (error) {
     if (error instanceof HistoryPersistenceError) throw error;
+    logger.error("Could not update payout thread starter:", error);
     const detail =
       error instanceof Error
         ? error.message.slice(0, 250)
@@ -354,7 +368,9 @@ const readReadyFinalizationPayout = async (
   members: readonly PayoutSheetMember[],
   previousTotals: ReadonlyMap<string, number> | undefined,
   attemptsRemaining = READY_AMOUNT_READ_ATTEMPTS,
-): Promise<Pick<PayoutSheetFinalizationResult, "shareAmounts" | "payoutTotals">> => {
+): Promise<
+  Pick<PayoutSheetFinalizationResult, "shareAmounts" | "payoutTotals">
+> => {
   const spreadsheet = await readPayoutSpreadsheet(worksheet, true);
   try {
     const shareAmounts = readPayoutFinalizationShareAmounts(
@@ -470,7 +486,9 @@ export const finalizePayoutExport = async (
       status === "ready"
         ? readPayoutCombinedShareReadyAmounts(spreadsheet, guildId, members)
         : undefined;
-    const formattingRequests = requests.filter((request) => request.updateCells);
+    const formattingRequests = requests.filter(
+      (request) => request.updateCells,
+    );
     const insertionRequests = requests.filter(
       (request) => request.insertDimension,
     );
@@ -543,14 +561,120 @@ export const finalizePayoutExport = async (
     );
     return { sheetName: worksheet, columnName, shareAmounts: [] };
   } catch (error) {
-    if (!writeAttempted) throw new PayoutSheetNoWriteAttemptError(error);
+    if (!writeAttempted) {
+      logger.warn("Payout finalization preflight failed:", error);
+      throw new PayoutSheetNoWriteAttemptError(error);
+    }
     if (possibleTemporaryColumn) {
+      logger.error(
+        "Payout finalization failed with a temporary column:",
+        error,
+      );
       throw new Error(
         `Temporary column ${possibleTemporaryColumn} may remain beside the run in "${worksheet}"; inspect and remove it manually. ${error instanceof Error ? error.message : String(error)}`,
       );
     }
     throw error;
   }
+};
+
+export const removePayoutExportColumn = async (
+  worksheet: string,
+  identifier: string,
+): Promise<void> => {
+  let writeAttempted = false;
+  try {
+    if (uncertainWrites.has(spreadsheetQueueKey())) {
+      throw new Error(
+        "A previous Google Sheets write has an uncertain outcome; resolve it before removing this export.",
+      );
+    }
+    const spreadsheet = await readPayoutSpreadsheet(worksheet, true);
+    if (!hasPayoutExportMarker(spreadsheet, identifier)) {
+      throw new Error(
+        "The Export ID column is missing; its pending status cannot be verified.",
+      );
+    }
+    assertPayoutExportPending(spreadsheet, worksheet, identifier);
+    const requests = planPayoutSheetFinalization(
+      spreadsheet,
+      worksheet,
+      identifier,
+      "cancelled",
+    );
+    writeAttempted = true;
+    await writePayoutSpreadsheet(requests);
+    assertPayoutFinalizationColumnRemoved(
+      await readPayoutSpreadsheet(worksheet, true),
+      worksheet,
+      identifier,
+    );
+  } catch (error) {
+    if (!writeAttempted) {
+      logger.warn("Payout removal preflight failed:", error);
+      throw new PayoutSheetNoWriteAttemptError(error);
+    }
+    uncertainRemovals.add(spreadsheetQueueKey());
+    throw error;
+  }
+};
+
+const recoverPayoutColumn = async (
+  worksheet: string,
+  snapshot: PayoutSheetSnapshot,
+  column: string,
+  threadId: string,
+): Promise<void> => {
+  const key = spreadsheetQueueKey();
+  const uncertain = uncertainWrites.get(key);
+  if (
+    uncertain &&
+    (uncertain.operation !== "link" ||
+      uncertain.threadId !== threadId ||
+      uncertain.column !== column.toUpperCase())
+  ) {
+    throw new Error(
+      "A previous Sheets write has an uncertain outcome; resolve it before linking a column.",
+    );
+  }
+  const spreadsheet = await readPayoutSpreadsheet(worksheet, true);
+  const requests = planPayoutColumnLink(
+    spreadsheet,
+    worksheet,
+    snapshot,
+    column,
+  );
+  if (uncertain && requests.length) {
+    throw new Error(
+      "The previous column link is not confirmed; inspect Google Sheets before retrying.",
+    );
+  }
+  if (uncertain) uncertainWrites.delete(key);
+  const rememberUncertain = () => {
+    uncertainWrites.set(key, {
+      threadId,
+      snapshot: structuredClone(snapshot),
+      operation: "link",
+      column: column.toUpperCase(),
+    });
+  };
+  if (requests.length) {
+    try {
+      await writePayoutSpreadsheet(requests);
+    } catch (error) {
+      if (!isDefinitiveSheetsRejection(error)) rememberUncertain();
+      throw error;
+    }
+    rememberUncertain();
+  }
+  const confirmed = await readPayoutSpreadsheet(worksheet, true);
+  if (planPayoutColumnLink(confirmed, worksheet, snapshot, column).length) {
+    rememberUncertain();
+    throw new Error(
+      "The column link was not confirmed; retry with the same column.",
+    );
+  }
+  uncertainWrites.delete(key);
 };
 
 const synchronizeEntry = async (
@@ -560,8 +684,9 @@ const synchronizeEntry = async (
   save: () => Promise<void>,
   history: ExportHistory,
   edit?: PayoutSheetEdit,
+  recovery?: { identifier: string; column?: string },
 ): Promise<string> => {
-  if (entry.shareFinalization) {
+  if (entry.shareFinalization || entry.removal) {
     throw new Error(
       "This payout is being finalized or has already been finalized; Sheets sync is disabled.",
     );
@@ -574,11 +699,16 @@ const synchronizeEntry = async (
   const snapshot = entry.sheetsSync;
   if (!snapshot)
     throw new Error("This older export has no managed Sheets record");
+  if (recovery && snapshot.identifier !== recovery.identifier) {
+    throw new Error(
+      "The starter post Export ID does not match saved Sheets history.",
+    );
+  }
   if (snapshot.deliveryIncomplete)
     throw new Error(
       "Discord roster delivery was incomplete; repair the roster before syncing",
     );
-  if (snapshot.status === "synced")
+  if (snapshot.status === "synced" && !recovery?.column)
     return updatePayoutSheetStarter(
       guild,
       worksheet,
@@ -586,7 +716,7 @@ const synchronizeEntry = async (
       save,
       "Google Sheets is already synchronized.",
     );
-  if (!snapshot.members && snapshot.mode !== "vendor") {
+  if (!snapshot.members && (snapshot.mode !== "vendor" || recovery?.column)) {
     snapshot.members = await Promise.all(
       snapshot.userIds.map(async (userId) => {
         const member = await guild.members.fetch({
@@ -603,7 +733,16 @@ const synchronizeEntry = async (
     await persist();
   }
   await retainHistoricalIdentities(entry, snapshot, history, persist);
-  await synchronizeSpreadsheet(worksheet, entry, snapshot);
+  if (recovery?.column) {
+    await recoverPayoutColumn(
+      worksheet,
+      snapshot,
+      recovery.column,
+      entry.threadId!,
+    );
+  } else {
+    await synchronizeSpreadsheet(worksheet, entry, snapshot);
+  }
   snapshot.status = "synced";
   snapshot.createIfMissing = false;
   snapshot.syncedParticipantCount = snapshot.userIds.length;
@@ -627,12 +766,14 @@ const synchronizeEntry = async (
  * @param guild Guild used to resolve current participant tags and display names.
  * @param threadId Confirmed Discord export thread.
  * @param edit Optional authoritative metadata/roster from a completed Discord edit.
+ * @param recovery Starter identifier and optional explicitly selected existing run column.
  * @returns Success with a default-formula reminder, a manual-update warning, or empty text for unmapped guilds.
  */
 export const syncPayoutExport = async (
   guild: Guild,
   threadId: string,
   edit?: PayoutSheetEdit,
+  recovery?: { identifier: string; column?: string },
 ): Promise<string> => {
   const worksheet = DISCORD_SETTINGS.payoutWorksheets?.[guild.id];
   if (!worksheet) {
@@ -654,6 +795,7 @@ export const syncPayoutExport = async (
       );
       return "";
     } catch (error) {
+      logger.error("Could not update payout export history:", error);
       return historyFailureNotice(error);
     }
   }
@@ -664,10 +806,22 @@ export const syncPayoutExport = async (
       threadId,
       (entry, save, history) => {
         historyResolved = true;
-        return synchronizeEntry(guild, worksheet, entry, save, history, edit);
+        return synchronizeEntry(
+          guild,
+          worksheet,
+          entry,
+          save,
+          history,
+          edit,
+          recovery,
+        );
       },
     );
   } catch (error) {
+    logger.error(
+      "Could not synchronize payout export:",
+      error instanceof HistoryPersistenceError ? error.originalError : error,
+    );
     if (!historyResolved) {
       return `${historyFailureNotice(error, "resolved")}\n${failureNotice(error)}`;
     }

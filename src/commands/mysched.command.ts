@@ -27,6 +27,7 @@ import {
   getScheduleWeekWindow,
 } from "../utils/guild-schedule.js";
 import { getInteractionContext } from "../utils/interaction-context.js";
+import { logger } from "../utils/logger.js";
 
 export type MyScheduleInteraction =
   | ChatInputCommandInteraction
@@ -112,7 +113,8 @@ export const sendMySchedule = async (
   try {
     await interaction.user.send({ embeds: [embed] });
     await interaction.editReply({ content: "Scheduled sent to your DM" });
-  } catch {
+  } catch (error) {
+    logger.warn("Could not send schedules by DM:", error);
     await interaction.editReply({
       content: "I couldn't send your schedules by DM.",
     });
