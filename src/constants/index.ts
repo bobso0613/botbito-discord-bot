@@ -659,10 +659,25 @@ export const COMMAND_GUIDE: ReadonlyArray<{
     ],
   },
   {
+    name: "/sendsharenotification",
+    summary: "Send missed Ready notifications.",
+    description:
+      "In a locked, completed Ready payout thread with an unconfirmed Sheets update, the original organizer or a member with Manage Server can send the missed payout breakdown and eligible participant DMs. First manually correct and verify the exact run column and recalculated Combined balances, then set verified to True. The bot reads and checks yellow cells and evaluated amounts without writing to Sheets. Notification preferences and negative-balance skips apply; sent, failed, and uncertain attempts are not repeated. Requires Manage Threads and Send Messages in Threads.",
+    emoji: "🔔",
+    parameters: [
+      {
+        name: "verified",
+        description:
+          "Confirm the repaired run and recalculated balances were checked",
+        required: true,
+      },
+    ],
+  },
+  {
     name: "/set notification setting",
     summary: "Turn your DM notifications On or Off in payout-enabled servers.",
     description:
-      "Set your personal bot DM notification preference for the current payout-enabled server. Notifications default to On. Off currently skips only DMs from `/set share status`; other DM commands and buttons are unchanged. The confirmation is private. Preferences are saved separately for each payout-enabled server.",
+      "Set your personal bot DM notification preference for the current payout-enabled server. Notifications default to On. Off skips Ready DMs from `/set share status` and `/sendsharenotification`; other DM commands and buttons are unchanged. The confirmation is private. Preferences are saved separately for each payout-enabled server.",
     emoji: "🔔",
     parameters: [
       {

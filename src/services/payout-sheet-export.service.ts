@@ -843,8 +843,17 @@ const synchronizeSpreadsheet = async (
   }
 };
 
-/** Polls evaluated Ready balances and run totals without repeating finalization writes. */
-const readReadyFinalizationPayout = async (
+/** Polls evaluated Ready balances and run totals without writing to Sheets.
+ * @param worksheet Configured worksheet containing the exact exported run.
+ * @param identifier Saved Export ID used to locate the run column.
+ * @param guildId Guild used to locate the Combined Share Ready balance.
+ * @param members Saved participant identities used to resolve payout rows.
+ * @param previousTotals Balances before finalization, or undefined when unavailable; without them recalculation freshness cannot be verified.
+ * @param attemptsRemaining Maximum remaining reads for amounts that are not yet evaluated.
+ * @returns Evaluated participant amounts and run totals.
+ * @throws When the run, participant rows, colors, or evaluated amounts cannot be verified.
+ */
+export const readReadyFinalizationPayout = async (
   worksheet: string,
   identifier: string,
   guildId: string,

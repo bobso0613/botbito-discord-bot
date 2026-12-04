@@ -4,9 +4,11 @@
 
 ## Commands 💬
 
-`/set notification setting setting:On|Off` is available in payout-enabled servers. It saves your personal DM notification preference for that server and confirms it ephemerally with the server name and choice. Notifications default to On. Off skips only the Ready for distribution DMs from `/set share status`; a participant with a negative run share or total unclaimed balance also receives no Ready DM. Other DM commands and buttons are unchanged. Each payout server keeps a separate preference in its guild settings file.
+`/set notification setting setting:On|Off` is available in payout-enabled servers. It saves your personal DM notification preference for that server and confirms it ephemerally with the server name and choice. Notifications default to On. Off skips Ready DMs from `/set share status` and `/sendsharenotification`; a participant with a negative run share or total unclaimed balance also receives no Ready DM. Other DM commands and buttons are unchanged. Each payout server keeps a separate preference in its guild settings file.
 
 `/resyncexport` retries the managed Sheets sync from a payout thread. For a manually prepared, unlinked run, specify its actual column with `column` so the bot can validate and link it; see [Payouts and Sheets](payouts.md) for requirements.
+
+`/sendsharenotification verified:True` sends the missed breakdown and eligible DMs for a locked, completed Ready payout after an unconfirmed Sheets update has been manually repaired and its recalculated balances checked. Only the original organizer or a member with Manage Server can use it in the payout thread; see [Payouts and Sheets](payouts.md).
 
 `/removeexport` permanently removes a pending payout thread and its purple Export ID-linked Sheets column after a private confirmation. See [Payouts and Sheets](payouts.md) for permissions and recovery details.
 

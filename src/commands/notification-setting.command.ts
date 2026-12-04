@@ -8,7 +8,10 @@ import { updateUserNotificationSetting } from "../services/guild-settings.servic
 import { logger } from "../utils/logger.js";
 
 /** DM-producing actions whose participant delivery checks this preference. */
-export const notificationControlledActions = ["/set share status"] as const;
+export const notificationControlledActions = [
+  "/set share status",
+  "/sendsharenotification",
+] as const;
 
 export const createNotificationSettingGroup = () =>
   new SlashCommandSubcommandGroupBuilder()

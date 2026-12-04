@@ -24,6 +24,7 @@ const CATEGORY_BY_COMMAND_NAME: Record<string, string> = {
   "/resyncexport": "Payout",
   "/removeexport": "Payout",
   "/set share status": "Payout",
+  "/sendsharenotification": "Payout",
   "/set notification setting": "Info",
   "/export": "Payout",
   "/guildsched": "Schedule",
