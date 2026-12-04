@@ -53,12 +53,15 @@ export const releaseShareCommand: Command = {
       .getString("amount", true)
       .trim()
       .toLowerCase();
-    const normalized = /^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(input)
+    const normalized = /^-?(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(input)
       ? Number(input.replaceAll(",", ""))
       : Number.NaN;
-    if (input !== "all" && !Number.isSafeInteger(normalized)) {
+    if (
+      input !== "all" &&
+      (!Number.isSafeInteger(normalized) || normalized === 0)
+    ) {
       await interaction.reply({
-        content: "Amount must be a whole number or 'all'.",
+        content: "Amount must be a nonzero whole number or 'all'.",
         flags: MessageFlags.Ephemeral,
       });
       return;

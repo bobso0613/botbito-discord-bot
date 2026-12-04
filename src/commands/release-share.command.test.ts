@@ -105,7 +105,7 @@ describe("release share command", () => {
       expect.anything(),
     );
   });
-  it.each(["1e3", "-1", "1,00", "2.5", "9007199254740992"])(
+  it.each(["0", "-0", "1e3", "1,00", "2.5", "9007199254740992"])(
     "rejects invalid amount %s before writing",
     async (amount) => {
       const request = interaction();
@@ -117,6 +117,12 @@ describe("release share command", () => {
       expect(releasePayoutShares).not.toHaveBeenCalled();
     },
   );
+  it("passes a negative amount to the payout balance validation", async () => {
+    const request = interaction();
+    request.options.getString.mockReturnValue("-1,000");
+    await releaseShareCommand.execute(request as never);
+    expect(releasePayoutShares).toHaveBeenCalledWith("guild", "alice", -1000);
+  });
   it("normalizes all and rejects unsupported guilds", async () => {
     const request = interaction();
     request.options.getString.mockReturnValue(" All ");

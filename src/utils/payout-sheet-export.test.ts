@@ -184,7 +184,49 @@ describe("payout share release", () => {
     sheet.sheets![0]!.data![0]!.rowData![9]!.values![7] = ready(-100);
     expect(() =>
       planPayoutShareRelease(sheet, "FSN 2026", "alice", 100),
-    ).toThrow("Unclaimed is negative");
+    ).toThrow("Unclaimed is insufficient");
+  });
+  it("rejects zero releases even when Unclaimed is empty", () => {
+    const sheet = fixture();
+    sheet.sheets![0]!.data![0]!.rowData![9]!.values![7] = {};
+    expect(() => planPayoutShareRelease(sheet, "FSN 2026", "alice", 0)).toThrow(
+      "nonzero whole zeny",
+    );
+  });
+  it("releases negative Unclaimed only within its balance", () => {
+    const sheet = fixture();
+    const cell = (sheet.sheets![0]!.data![0]!.rowData![9]!.values![7] =
+      ready(-100));
+    cell.userEnteredValue = { formulaValue: "=-100" };
+    const plan = planPayoutShareRelease(sheet, "FSN 2026", "alice", -40);
+    expect(plan.remainingUnclaimed).toBe(-60);
+    expect(
+      plan.updates[0]!.updateCells!.rows![0]!.values![0]!.userEnteredValue,
+    ).toEqual({ formulaValue: "=(-100)-(-40)" });
+    expect(() =>
+      planPayoutShareRelease(sheet, "FSN 2026", "alice", -101),
+    ).toThrow("insufficient");
+    expect(() =>
+      planPayoutShareRelease(fixture(), "FSN 2026", "alice", -1),
+    ).toThrow("insufficient");
+  });
+  it("consolidates negative ready runs for a partial negative release", () => {
+    const sheet = fixture();
+    const cells = sheet.sheets![0]!.data![0]!.rowData![9]!.values!;
+    cells[5] = ready(-100);
+    cells[6] = ready(-200);
+    cells[7] = {};
+    const plan = planPayoutShareRelease(sheet, "FSN 2026", "alice", -100);
+    expect(plan.remainingUnclaimed).toBe(-200);
+    expect(
+      plan.updates[2]!.updateCells!.rows![0]!.values![0]!.userEnteredValue,
+    ).toEqual({ formulaValue: "=(F10+G10)-(-100)" });
+    expect(() =>
+      planPayoutShareRelease(sheet, "FSN 2026", "alice", -301),
+    ).toThrow("insufficient");
+    expect(() => planPayoutShareRelease(sheet, "FSN 2026", "alice", 1)).toThrow(
+      "insufficient",
+    );
   });
   it("does not validate untouched run cells when unclaimed covers the payment", () => {
     const sheet = fixture();

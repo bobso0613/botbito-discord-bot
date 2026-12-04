@@ -948,6 +948,52 @@ describe("payout Sheets synchronization", () => {
     expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(4);
   });
 
+  it("verifies a partial negative release from ready runs", async () => {
+    const before = grid();
+    const cell = before.sheets![0]!.data![0]!.rowData![9]!.values![6]!;
+    cell.effectiveValue = { numberValue: -100_000 };
+    cell.userEnteredFormat = { backgroundColor: READY_SHARE_COLOR };
+    before.sheets![1]!.data![0]!.rowData![2]!.values![2] = {
+      effectiveValue: { numberValue: -100_000 },
+    };
+    before.sheets![1]!.data![0]!.rowData![2]!.values![3] = {
+      effectiveValue: { numberValue: 0 },
+    };
+    const after = structuredClone(before);
+    const cells = after.sheets![0]!.data![0]!.rowData![9]!.values!;
+    cells[6]!.userEnteredFormat = { backgroundColor: NO_SHARE_COLOR };
+    cells[7] = {
+      userEnteredValue: { formulaValue: "=(G10)-(-30000)" },
+      effectiveValue: { numberValue: -70_000 },
+      userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+    };
+    readPayoutSpreadsheet
+      .mockResolvedValueOnce(before)
+      .mockResolvedValueOnce(after);
+    getPayoutDetails.mockResolvedValueOnce({
+      pending: 0,
+      shareReady: -70_000,
+      distributed: -30_000,
+      currency: "z",
+    });
+    await expect(
+      releasePayoutShares("499171225046876170", "alice", -30_000),
+    ).resolves.toMatchObject({ released: -30_000 });
+    expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(4);
+  });
+
+  it("does not write for a zero release with empty Unclaimed", async () => {
+    const before = grid();
+    before.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat = {
+      backgroundColor: READY_SHARE_COLOR,
+    };
+    readPayoutSpreadsheet.mockResolvedValueOnce(before);
+    await expect(
+      releasePayoutShares("499171225046876170", "alice", 0),
+    ).rejects.toThrow("nonzero whole zeny");
+    expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+  });
+
   it("does not write when ready run shares cannot cover an empty-Unclaimed release", async () => {
     const before = grid();
     before.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat = {

@@ -46,7 +46,7 @@ export const COMMAND_GUIDE: ReadonlyArray<{
     name: "/releaseshare",
     summary: "Release a member's ready shares (payout contact only).",
     description:
-      "Only the configured payout contact may release shares. Enter all to turn all yellow run shares green and clear Unclaimed. A numeric amount is deducted from positive Unclaimed without changing runs and cannot exceed that balance. When Unclaimed is empty, the amount must not exceed the total of all yellow runs; all those runs become green and any remainder is kept in a yellow Unclaimed formula. Yellow run cells must contain evaluated numbers; clear formatting from empty yellow cells. The public reply shows the released amount and updated payout. After success, a separate check marks fully released run headers green, DMs the payout contact, and hides those columns. If a sheet write is uncertain, inspect the sheet and do not retry.",
+      "Only the configured payout contact may release shares. Enter all to turn all yellow run shares green and clear Unclaimed. A nonzero numeric amount is deducted from nonzero Unclaimed without changing runs and cannot exceed that balance in magnitude. When Unclaimed is empty, the amount must not exceed the total of all yellow runs in magnitude; all those runs become green and any remainder is kept in a yellow Unclaimed formula. Negative amounts require a negative balance. Yellow run cells must contain evaluated numbers; clear formatting from empty yellow cells. The public reply shows the released amount and updated payout. After success, a separate check marks fully released run headers green, DMs the payout contact, and hides those columns. If a sheet write is uncertain, inspect the sheet and do not retry.",
     emoji: "💸",
     parameters: [
       {
@@ -56,7 +56,7 @@ export const COMMAND_GUIDE: ReadonlyArray<{
       },
       {
         name: "amount",
-        description: "Whole zeny amount or all",
+        description: "Nonzero whole zeny amount or all",
         required: true,
       },
     ],

@@ -469,7 +469,7 @@ const cleanupReleaseDeletionMarker = async (marker: string): Promise<void> => {
  * @param guildId Guild whose configured worksheet contains the shares.
  * @param discordTag Member identity in the payout worksheet and Combined sheet.
  * @param amount Whole zeny to release, or all ready run and Unclaimed shares.
- * Numeric releases use positive Unclaimed first; when empty, ready runs fund the release and the remainder is consolidated.
+ * Numeric releases use nonzero Unclaimed first; when empty, ready runs fund the release and the remainder is consolidated.
  * @returns Confirmed payout details and the exact released amount before display truncation.
  * @throws When preflight fails, or when an attempted write or its verification is unconfirmed.
  * An unconfirmed write blocks further queued operations until the sheet is inspected and the bot restarts.

@@ -2623,8 +2623,10 @@ const buildUnclaimedReleaseCell = (
   if (consolidatedFormula) {
     userEnteredValue = { formulaValue: consolidatedFormula };
   } else if (previousFormula) {
+    const released = unclaimed - remaining;
+    const operand = released < 0 ? "(" + released + ")" : String(released);
     userEnteredValue = {
-      formulaValue: `=(${previousFormula.slice(1)})-${unclaimed - remaining}`,
+      formulaValue: `=(${previousFormula.slice(1)})-${operand}`,
     };
   }
   return {
@@ -2714,14 +2716,14 @@ const selectReleaseAmounts = (
     const runs = releaseReadyRuns(cells, boundary, row);
     return { readyColumns: runs.columns, readyTotal: runs.total, remaining: 0 };
   }
-  if (!Number.isSafeInteger(amount) || amount < 0) {
-    throw new Error("Amount must be a nonnegative whole zeny amount.");
+  if (!Number.isSafeInteger(amount) || amount === 0) {
+    throw new Error("Amount must be a nonzero whole zeny amount.");
   }
-  if (unclaimed < 0) {
-    throw new Error("Unclaimed is negative; update Google Sheets manually.");
-  }
-  if (unclaimed > 0) {
-    if (amount > unclaimed) {
+  if (unclaimed !== 0) {
+    if (
+      Math.sign(amount) !== Math.sign(unclaimed) ||
+      Math.abs(amount) > Math.abs(unclaimed)
+    ) {
       throw new Error(
         "Unclaimed is insufficient to cover the requested amount.",
       );
@@ -2729,7 +2731,10 @@ const selectReleaseAmounts = (
     return { readyColumns: [], readyTotal: 0, remaining: unclaimed - amount };
   }
   const runs = releaseReadyRuns(cells, boundary, row);
-  if (amount > runs.total) {
+  if (
+    Math.sign(amount) !== Math.sign(runs.total) ||
+    Math.abs(amount) > Math.abs(runs.total)
+  ) {
     throw new Error(
       "Ready run shares are insufficient to cover the requested amount.",
     );
@@ -2747,7 +2752,7 @@ const selectReleaseAmounts = (
  * @param worksheet Configured guild worksheet name.
  * @param discordTag Member's Discord tag, with or without a leading @.
  * @param amount Whole zeny to release, or all ready run and Unclaimed shares.
- * Numeric releases use positive Unclaimed first; when it is zero, ready runs fund the release.
+ * Numeric releases use nonzero Unclaimed first; when it is zero, ready runs fund the release.
  * @returns Cell updates, separate recalculation column requests, and exact release balances.
  * @throws When identities, colors, evaluated balances, or the requested amount are unsafe.
  */
@@ -2811,11 +2816,12 @@ export const planPayoutShareRelease = (
     ),
   );
   let consolidatedFormula: string | undefined;
-  if (amount !== "all" && unclaimed === 0 && remaining > 0) {
+  if (amount !== "all" && unclaimed === 0 && remaining !== 0) {
     const references = readyColumns
       .map((column) => payoutColumnLabel(column) + String(row + 1))
       .join("+");
-    consolidatedFormula = `=(${references})-${amount}`;
+    const operand = amount < 0 ? "(" + amount + ")" : String(amount);
+    consolidatedFormula = `=(${references})-${operand}`;
   }
   const unclaimedUpdate = planUnclaimedRelease(
     sheetId,
