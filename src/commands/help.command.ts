@@ -16,6 +16,7 @@ export type HelpInteraction = ChatInputCommandInteraction | ButtonInteraction;
 /** Groups a command name to a section heading for the compact full-guide overview. */
 const CATEGORY_BY_COMMAND_NAME: Record<string, string> = {
   "/payout": "Payout",
+  "/releaseshare": "Payout",
   "/payoutsummary": "Payout",
   "/stats": "Payout",
   "/changesharevendor": "Payout",

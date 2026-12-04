@@ -13,6 +13,7 @@ import {
   validatePendingShareCell,
   assertPayoutFinalizationColumnRemoved,
   planPayoutSheetFinalization,
+  planPayoutShareRelease,
   getPayoutFinalizationColumnName,
   readPayoutFinalizationShareAmounts,
   readPayoutFinalizationTotals,
@@ -25,6 +26,12 @@ import {
   READY_SHARE_COLOR,
   NO_SHARE_COLOR,
   assertPayoutFinalizationShareColors,
+  assertPayoutReleaseChanges,
+  hasPayoutReleaseTemporaryColumn,
+  PAYOUT_RELEASE_TEMPORARY_COLUMN_KEY,
+  PAYOUT_RELEASE_DELETION_KEY,
+  hasPayoutReleaseDeletionMarker,
+  planCompletedPayoutColumns,
 } from "./payout-sheet-export.js";
 
 const text = (value: string): sheets_v4.Schema$CellData => ({
@@ -32,6 +39,427 @@ const text = (value: string): sheets_v4.Schema$CellData => ({
 });
 const formula = (value: string): sheets_v4.Schema$CellData => ({
   userEnteredValue: { formulaValue: value },
+});
+
+describe("payout share release", () => {
+  const ready = (amount: number): sheets_v4.Schema$CellData => ({
+    userEnteredValue: { numberValue: amount },
+    effectiveValue: { numberValue: amount },
+    userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+  });
+  const fixture = () => {
+    const sheet = buildSpreadsheet();
+    const cells = sheet.sheets![0]!.data![0]!.rowData![9]!.values!;
+    cells[5] = ready(100);
+    cells[6] = ready(200);
+    cells[7] = ready(300);
+    return sheet;
+  };
+  it("marks runs green and clears unclaimed for all", () => {
+    const plan = planPayoutShareRelease(fixture(), "FSN 2026", "alice", "all");
+    expect(plan.updates).toHaveLength(3);
+    expect(
+      plan.updates[0]!.updateCells!.rows![0]!.values![0]!.userEnteredFormat!
+        .backgroundColor,
+    ).toEqual(NO_SHARE_COLOR);
+    expect(
+      plan.updates[2]!.updateCells!.rows![0]!.values![0]!.userEnteredValue,
+    ).toBeUndefined();
+    expect(plan.insert.insertDimension!.range!.startIndex).toBe(7);
+  });
+  it("deducts a numeric amount from unclaimed without touching run shares", () => {
+    const plan = planPayoutShareRelease(fixture(), "FSN 2026", "alice", 100);
+    expect(plan.updates).toHaveLength(1);
+    expect(plan.updates[0]!.updateCells!.start!.columnIndex).toBe(7);
+    expect(
+      plan.updates[0]!.updateCells!.rows![0]!.values![0]!.userEnteredValue,
+    ).toEqual({ numberValue: 200 });
+    expect(() =>
+      planPayoutShareRelease(fixture(), "FSN 2026", "alice", 301),
+    ).toThrow("Unclaimed is insufficient");
+  });
+  it("releases 300,000 from unclaimed while leaving Bonnie's run shares yellow", () => {
+    const sheet = fixture();
+    const rows = sheet.sheets![0]!.data![0]!.rowData!;
+    rows[4]!.values![7] = {};
+    rows[4]!.values![8] = text("Unclaimed");
+    const cells = rows[9]!.values!;
+    cells[5] = ready(300_000);
+    cells[6] = ready(16_024_389);
+    cells[7] = ready(-6_666_667);
+    cells[8] = {
+      ...ready(55_000_000),
+      userEnteredValue: { formulaValue: "=55000000" },
+    };
+    const plan = planPayoutShareRelease(sheet, "FSN 2026", "alice", 300_000);
+    expect(plan.updates).toHaveLength(1);
+    expect(plan.updates[0]!.updateCells!.start!.columnIndex).toBe(8);
+    expect(
+      plan.updates[0]!.updateCells!.rows![0]!.values![0]!.userEnteredValue,
+    ).toEqual({ formulaValue: "=(55000000)-300000" });
+    expect(plan.remainingUnclaimed).toBe(54_700_000);
+    expect(plan.released).toBe(300_000);
+  });
+  it("clears unclaimed when the numeric payment exhausts it", () => {
+    const cleared = planPayoutShareRelease(fixture(), "FSN 2026", "alice", 300);
+    expect(cleared.updates).toHaveLength(1);
+    expect(
+      cleared.updates[0]!.updateCells!.rows![0]!.values![0]!.userEnteredValue,
+    ).toBeUndefined();
+  });
+  it("consolidates ready runs into Unclaimed for a partial numeric release", () => {
+    const sheet = fixture();
+    sheet.sheets![0]!.data![0]!.rowData![9]!.values![7] = {
+      effectiveFormat: { backgroundColor: { red: 1, green: 1, blue: 1 } },
+    };
+    const partial = planPayoutShareRelease(sheet, "FSN 2026", "alice", 100);
+    expect(
+      partial.updates.map((request) => request.updateCells!.start!.columnIndex),
+    ).toEqual([5, 6, 7]);
+    expect(
+      partial.updates[0]!.updateCells!.rows![0]!.values![0]!.userEnteredFormat!
+        .backgroundColor,
+    ).toEqual(NO_SHARE_COLOR);
+    expect(partial.updates[2]!.updateCells!.rows![0]!.values![0]).toMatchObject(
+      {
+        userEnteredValue: { formulaValue: "=(F10+G10)-100" },
+        userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+      },
+    );
+    expect(partial.remainingUnclaimed).toBe(200);
+    expect(partial.released).toBe(100);
+    expect(
+      planPayoutShareRelease(sheet, "FSN 2026", "alice", 300).updates,
+    ).toHaveLength(2);
+    expect(() =>
+      planPayoutShareRelease(sheet, "FSN 2026", "alice", 301),
+    ).toThrow("insufficient");
+  });
+  it("replaces a zero-valued Unclaimed formula when consolidating runs", () => {
+    const sheet = fixture();
+    sheet.sheets![0]!.data![0]!.rowData![9]!.values![7] = {
+      userEnteredValue: { formulaValue: "=0" },
+      effectiveValue: { numberValue: 0 },
+      userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+    };
+    const plan = planPayoutShareRelease(sheet, "FSN 2026", "alice", 100);
+    expect(
+      plan.updates[2]!.updateCells!.rows![0]!.values![0]!.userEnteredValue,
+    ).toEqual({ formulaValue: "=(F10+G10)-100" });
+  });
+  it("includes negative yellow adjustments and excludes other colors from the formula", () => {
+    const sheet = fixture();
+    const rows = sheet.sheets![0]!.data![0]!.rowData!;
+    rows[4]!.values![7] = {};
+    rows[4]!.values![8] = text("Unclaimed");
+    rows[9]!.values![5] = ready(300);
+    rows[9]!.values![6] = ready(-100);
+    rows[9]!.values![7] = {
+      ...ready(500),
+      userEnteredFormat: { backgroundColor: NO_SHARE_COLOR },
+    };
+    rows[9]!.values![8] = {};
+    const plan = planPayoutShareRelease(sheet, "FSN 2026", "alice", 50);
+    expect(
+      plan.updates.map((request) => request.updateCells!.start!.columnIndex),
+    ).toEqual([5, 6, 8]);
+    expect(
+      plan.updates[2]!.updateCells!.rows![0]!.values![0]!.userEnteredValue,
+    ).toEqual({ formulaValue: "=(F10+G10)-50" });
+    expect(plan.remainingUnclaimed).toBe(150);
+  });
+  it("clears a zero unclaimed value when releasing the ready runs", () => {
+    const sheet = fixture();
+    sheet.sheets![0]!.data![0]!.rowData![9]!.values![7] = ready(0);
+    const plan = planPayoutShareRelease(sheet, "FSN 2026", "alice", 300);
+    expect(
+      plan.updates.map((request) => request.updateCells!.start!.columnIndex),
+    ).toEqual([5, 6, 7]);
+    expect(
+      plan.updates[2]!.updateCells!.rows![0]!.values![0]!.userEnteredValue,
+    ).toBeUndefined();
+  });
+  it("rejects numeric releases against a negative unclaimed balance", () => {
+    const sheet = fixture();
+    sheet.sheets![0]!.data![0]!.rowData![9]!.values![7] = ready(-100);
+    expect(() =>
+      planPayoutShareRelease(sheet, "FSN 2026", "alice", 100),
+    ).toThrow("Unclaimed is negative");
+  });
+  it("does not validate untouched run cells when unclaimed covers the payment", () => {
+    const sheet = fixture();
+    const cell = sheet.sheets![0]!.data![0]!.rowData![9]!.values![5]!;
+    cell.effectiveFormat = { backgroundColor: READY_SHARE_COLOR };
+    cell.userEnteredFormat = { backgroundColor: NO_SHARE_COLOR };
+    expect(
+      planPayoutShareRelease(sheet, "FSN 2026", "alice", 100).updates,
+    ).toHaveLength(1);
+    expect(() =>
+      planPayoutShareRelease(sheet, "FSN 2026", "alice", "all"),
+    ).toThrow("formatting");
+  });
+  it.each([
+    ["empty", {}],
+    [
+      "text",
+      {
+        userEnteredValue: { stringValue: "not a number" },
+        effectiveValue: { stringValue: "not a number" },
+      },
+    ],
+    [
+      "formula error",
+      {
+        userEnteredValue: { formulaValue: "=1/0" },
+        effectiveValue: { errorValue: { type: "DIVIDE_BY_ZERO" } },
+      },
+    ],
+  ])(
+    "identifies a %s yellow run cell during release preflight",
+    (_state, value) => {
+      const sheet = fixture();
+      sheet.sheets![0]!.data![0]!.rowData![9]!.values![5] = {
+        ...value,
+        userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+      };
+      expect(() =>
+        planPayoutShareRelease(sheet, "FSN 2026", "alice", "all"),
+      ).toThrow("Ready share F10 has no evaluated numeric amount");
+    },
+  );
+  it("clears a green zero unclaimed cell and leaves pending cells alone", () => {
+    const sheet = fixture();
+    const cells = sheet.sheets![0]!.data![0]!.rowData![9]!.values!;
+    cells[5] = buildPendingShareCell(5, 1);
+    cells[7] = {
+      userEnteredValue: { numberValue: 0 },
+      effectiveValue: { numberValue: 0 },
+      userEnteredFormat: { backgroundColor: NO_SHARE_COLOR },
+    };
+    const plan = planPayoutShareRelease(sheet, "FSN 2026", "alice", "all");
+    expect(
+      plan.updates.map((request) => request.updateCells!.start!.columnIndex),
+    ).toEqual([6, 7]);
+    expect(plan.released).toBe(200);
+  });
+  it("supports formula-backed unclaimed balances for partial and full releases", () => {
+    const sheet = fixture();
+    sheet.sheets![0]!.data![0]!.rowData![9]!.values![7]!.userEnteredValue = {
+      formulaValue: "=100+200",
+    };
+    const partial = planPayoutShareRelease(sheet, "FSN 2026", "alice", 100);
+    expect(
+      partial.updates[0]!.updateCells!.rows![0]!.values![0]!.userEnteredValue,
+    ).toEqual({ formulaValue: "=(100+200)-100" });
+    expect(partial.remainingUnclaimed).toBe(200);
+    for (const amount of [300, "all"] as const) {
+      const plan = planPayoutShareRelease(sheet, "FSN 2026", "alice", amount);
+      expect(
+        plan.updates.at(-1)!.updateCells!.rows![0]!.values![0]!
+          .userEnteredValue,
+      ).toBeUndefined();
+    }
+    sheet.sheets![0]!.data![0]!.rowData![9]!.values![7]!.effectiveValue = {
+      errorValue: { type: "ERROR" },
+    };
+    expect(() =>
+      planPayoutShareRelease(sheet, "FSN 2026", "alice", "all"),
+    ).toThrow("not an evaluated number");
+  });
+  it("verifies both the saved Unclaimed formula and its recalculated amount", () => {
+    const sheet = fixture();
+    const cells = sheet.sheets![0]!.data![0]!.rowData![9]!.values!;
+    cells[7]!.userEnteredValue = { formulaValue: "=100+200" };
+    const plan = planPayoutShareRelease(sheet, "FSN 2026", "alice", 100);
+    cells[7]!.userEnteredValue = { formulaValue: "=(100+200)-100" };
+    expect(() =>
+      assertPayoutReleaseChanges(
+        sheet,
+        "FSN 2026",
+        plan.updates,
+        plan.remainingUnclaimed,
+      ),
+    ).toThrow("not recalculated");
+    cells[7]!.effectiveValue = { numberValue: 200 };
+    expect(() =>
+      assertPayoutReleaseChanges(
+        sheet,
+        "FSN 2026",
+        plan.updates,
+        plan.remainingUnclaimed,
+      ),
+    ).not.toThrow();
+    cells[7]!.userEnteredValue = { formulaValue: "=200" };
+    expect(() =>
+      assertPayoutReleaseChanges(
+        sheet,
+        "FSN 2026",
+        plan.updates,
+        plan.remainingUnclaimed,
+      ),
+    ).toThrow("formula could not be confirmed");
+  });
+  it("rejects unsafe colors and missing identities", () => {
+    const conditional = fixture();
+    conditional.sheets![0]!.data![0]!.rowData![9]!.values![5]!.effectiveFormat =
+      { backgroundColor: READY_SHARE_COLOR };
+    conditional.sheets![0]!.data![0]!.rowData![9]!.values![5]!.userEnteredFormat =
+      { backgroundColor: NO_SHARE_COLOR };
+    expect(() =>
+      planPayoutShareRelease(conditional, "FSN 2026", "alice", "all"),
+    ).toThrow("formatting");
+    const conditionalUnclaimed = fixture();
+    const unclaimed =
+      conditionalUnclaimed.sheets![0]!.data![0]!.rowData![9]!.values![7]!;
+    unclaimed.effectiveFormat = { backgroundColor: READY_SHARE_COLOR };
+    unclaimed.userEnteredFormat = { backgroundColor: NO_SHARE_COLOR };
+    expect(() =>
+      planPayoutShareRelease(conditionalUnclaimed, "FSN 2026", "alice", "all"),
+    ).toThrow("Unclaimed color is controlled by formatting");
+    expect(() =>
+      planPayoutShareRelease(fixture(), "FSN 2026", "missing", "all"),
+    ).toThrow("no payout row");
+  });
+});
+
+describe("completed payout columns", () => {
+  it("marks rows 6 and 8 green and hides a fully green run only", () => {
+    const sheet = buildSpreadsheet();
+    const rows = sheet.sheets![0]!.data![0]!.rowData!;
+    rows[9]!.values![6] = {
+      userEnteredValue: { numberValue: 100 },
+      userEnteredFormat: { backgroundColor: NO_SHARE_COLOR },
+    };
+    rows[10]!.values![6] = {
+      userEnteredValue: { numberValue: 200 },
+      userEnteredFormat: { backgroundColor: NO_SHARE_COLOR },
+    };
+    rows[7]!.values![6] = {
+      userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+    };
+    const plans = planCompletedPayoutColumns(sheet, "FSN 2026");
+    expect(plans).toHaveLength(1);
+    expect(plans[0]).toMatchObject({ title: "Previous run", column: "G" });
+    expect(
+      plans[0]!.requests.map((request) => request.updateCells?.start?.rowIndex),
+    ).toEqual([5, 7, undefined]);
+    expect(plans[0]!.requests[2]!.updateDimensionProperties).toMatchObject({
+      properties: { hiddenByUser: true },
+      range: { startIndex: 6, endIndex: 7 },
+    });
+  });
+  it("skips unfinished, empty, and already hidden columns", () => {
+    const sheet = buildSpreadsheet();
+    const rows = sheet.sheets![0]!.data![0]!.rowData!;
+    rows[9]!.values![6] = {
+      userEnteredValue: { numberValue: 100 },
+      userEnteredFormat: { backgroundColor: NO_SHARE_COLOR },
+    };
+    rows[10]!.values![6] = {
+      userEnteredValue: { numberValue: 200 },
+      userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+    };
+    expect(planCompletedPayoutColumns(sheet, "FSN 2026")).toEqual([]);
+    rows[10]!.values![6] = {};
+    sheet.sheets![0]!.data![0]!.columnMetadata = Array.from(
+      { length: 7 },
+      (_, index) => (index === 6 ? { hiddenByUser: true } : {}),
+    );
+    expect(planCompletedPayoutColumns(sheet, "FSN 2026")).toEqual([]);
+  });
+  it("ignores Unclaimed, skips empty runs and blocks non-green empty participant cells", () => {
+    const sheet = buildSpreadsheet();
+    const rows = sheet.sheets![0]!.data![0]!.rowData!;
+    rows[9]!.values![5] = {};
+    rows[9]!.values![7] = {
+      userEnteredValue: { numberValue: 1 },
+      userEnteredFormat: { backgroundColor: NO_SHARE_COLOR },
+    };
+    expect(planCompletedPayoutColumns(sheet, "FSN 2026")).toEqual([]);
+    rows[9]!.values![6] = {
+      userEnteredFormat: { backgroundColor: NO_SHARE_COLOR },
+    };
+    rows[10]!.values![6] = {
+      userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+    };
+    expect(planCompletedPayoutColumns(sheet, "FSN 2026")).toEqual([]);
+    rows[10]!.values![6] = {};
+    expect(
+      planCompletedPayoutColumns(sheet, "FSN 2026").map((plan) => plan.column),
+    ).toEqual(["G"]);
+  });
+});
+
+describe("temporary release column", () => {
+  it("confirms only the exact empty marked column before Unclaimed", () => {
+    const sheet = buildSpreadsheet();
+    for (const row of sheet.sheets![0]!.data![0]!.rowData!)
+      row.values!.splice(7, 0, {});
+    const marker = {
+      metadataKey: PAYOUT_RELEASE_TEMPORARY_COLUMN_KEY,
+      metadataValue: "marker",
+      location: {
+        dimensionRange: {
+          sheetId: 1,
+          dimension: "COLUMNS",
+          startIndex: 7,
+          endIndex: 8,
+        },
+      },
+    };
+    expect(
+      hasPayoutReleaseTemporaryColumn(sheet, "FSN 2026", "marker", 7),
+    ).toBe(false);
+    sheet.sheets![0]!.developerMetadata = [marker];
+    expect(
+      hasPayoutReleaseTemporaryColumn(sheet, "FSN 2026", "marker", 7),
+    ).toBe(true);
+    sheet.sheets![0]!.data![0]!.rowData![9]!.values![7] = text("occupied");
+    expect(() =>
+      hasPayoutReleaseTemporaryColumn(sheet, "FSN 2026", "marker", 7),
+    ).toThrow("not empty");
+    sheet.sheets![0]!.data![0]!.rowData![9]!.values![7] = {};
+    expect(() =>
+      hasPayoutReleaseTemporaryColumn(sheet, "FSN 2026", "marker", 6),
+    ).toThrow("unexpected location");
+    sheet.sheets![0]!.developerMetadata!.push({
+      ...marker,
+      metadataKey: "another-marker",
+    });
+    expect(() =>
+      hasPayoutReleaseTemporaryColumn(sheet, "FSN 2026", "marker", 7),
+    ).toThrow("unexpected metadata");
+    sheet.sheets![0]!.developerMetadata!.pop();
+    sheet.sheets![0]!.developerMetadata!.push(structuredClone(marker));
+    expect(() =>
+      hasPayoutReleaseTemporaryColumn(sheet, "FSN 2026", "marker", 7),
+    ).toThrow("ambiguous");
+  });
+  it("confirms deletion only with the matching sheet marker and original boundary", () => {
+    const sheet = buildSpreadsheet();
+    const marker = {
+      metadataKey: PAYOUT_RELEASE_DELETION_KEY,
+      metadataValue: "marker",
+      location: { sheetId: 1 },
+    };
+    expect(
+      hasPayoutReleaseDeletionMarker(sheet, "FSN 2026", "marker", 7, 1),
+    ).toBe(false);
+    sheet.sheets![0]!.developerMetadata = [marker];
+    expect(
+      hasPayoutReleaseDeletionMarker(sheet, "FSN 2026", "marker", 7, 1),
+    ).toBe(true);
+    expect(() =>
+      hasPayoutReleaseDeletionMarker(sheet, "FSN 2026", "marker", 6, 1),
+    ).toThrow("boundary");
+    expect(() =>
+      hasPayoutReleaseDeletionMarker(sheet, "FSN 2026", "marker", 7, 2),
+    ).toThrow("boundary");
+    sheet.sheets![0]!.developerMetadata!.push(structuredClone(marker));
+    expect(() =>
+      hasPayoutReleaseDeletionMarker(sheet, "FSN 2026", "marker", 7, 1),
+    ).toThrow("ambiguous");
+  });
 });
 
 export const buildSpreadsheet = (): sheets_v4.Schema$Spreadsheet => {

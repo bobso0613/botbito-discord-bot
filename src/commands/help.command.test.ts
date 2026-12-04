@@ -34,6 +34,24 @@ describe("help command", () => {
       ],
     },
     {
+      command: "/releaseshare",
+      expected: [
+        "configured payout contact",
+        "all yellow run shares green",
+        "positive Unclaimed without changing runs",
+        "total of all yellow runs",
+        "yellow Unclaimed formula",
+        "evaluated numbers",
+        "empty yellow cells",
+        "separate check",
+        "DMs the payout contact",
+        "hides those columns",
+        "inspect the sheet and do not retry",
+        "**user** (required)",
+        "**amount** (required)",
+      ],
+    },
+    {
       command: "/mycooldowns",
       expected: [
         "cooldownInstanceTypes",

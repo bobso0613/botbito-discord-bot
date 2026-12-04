@@ -1,4 +1,6 @@
-import type { Guild } from "discord.js";
+import { escapeMarkdown, type Client, type Guild } from "discord.js";
+import { randomUUID } from "node:crypto";
+import type { sheets_v4 } from "googleapis";
 import type {
   ExportHistory,
   SignupExportHistoryEntry,
@@ -12,16 +14,25 @@ import type {
 } from "../types/payout-sheet-export.js";
 import {
   assertPayoutFinalizationShareColors,
+  assertCompletedPayoutHeaders,
+  assertPayoutReleaseChanges,
   assertPayoutExportPending,
   assertPayoutFinalizationColumnRemoved,
   getPayoutFinalizationColumnName,
   hasPayoutExportMarker,
+  hasPayoutReleaseTemporaryColumn,
+  hasPayoutReleaseDeletionMarker,
+  PAYOUT_RELEASE_TEMPORARY_COLUMN_KEY,
+  PAYOUT_RELEASE_DELETION_KEY,
   isPayoutSnapshotApplied,
   PayoutFinalizationAmountsNotReadyError,
   readPayoutFinalizationShareAmounts,
   readPayoutFinalizationTotals,
   readPayoutCombinedShareReadyAmounts,
+  readPayoutReleaseCombinedBalances,
   planPayoutSheetFinalization,
+  planCompletedPayoutColumns,
+  planPayoutShareRelease,
   planPayoutSheetExport,
   planPayoutColumnLink,
   payoutColumnLabel,
@@ -44,6 +55,7 @@ import {
   writePayoutSpreadsheet,
 } from "./google-sheets.service.js";
 import * as historyService from "./signup-export.service.js";
+import type { PayoutDetails } from "../types/payout.js";
 
 const spreadsheetQueues = new Map<string, Promise<void>>();
 interface UncertainWrite {
@@ -57,6 +69,7 @@ const uncertainWrites = new Map<string, UncertainWrite>();
 const uncertainRemovals = new Set<string>();
 const READY_AMOUNT_READ_ATTEMPTS = 8;
 const READY_AMOUNT_READ_INTERVAL_MS = 2_000;
+const RELEASE_COLUMN_TIMEOUT_MS = 60_000;
 
 /** A finalization preflight failed before the Sheets API was asked to write. */
 export class PayoutSheetNoWriteAttemptError extends Error {
@@ -145,7 +158,7 @@ export const queuePayoutSheetOperation = <Result>(
   const operation = previous.then(() => {
     if (uncertainRemovals.has(key)) {
       throw new Error(
-        "A payout removal has an uncertain Sheets outcome; inspect the spreadsheet and restart the bot after resolving it.",
+        "A payout operation has an uncertain Sheets outcome; inspect the spreadsheet and restart the bot after resolving it.",
       );
     }
     return action();
@@ -159,6 +172,476 @@ export const queuePayoutSheetOperation = <Result>(
   );
   return operation;
 };
+
+/**
+ * Polls Combined balances until they reflect the release, allowing one zeny of rounding.
+ * @param guildId Guild whose payout balances are being checked.
+ * @param discordTag Member's Discord tag.
+ * @param before Evaluated balances recorded before the release.
+ * @param released Exact amount released before display truncation.
+ * @param attempts Maximum remaining balance reads.
+ * @returns Confirmed payout details for the member.
+ * @throws When reads fail or the balances do not converge within the retry limit.
+ */
+const readReleasedPayout = async (
+  guildId: string,
+  discordTag: string,
+  before: { ready: number; distributed: number },
+  released: number,
+  attempts = READY_AMOUNT_READ_ATTEMPTS,
+): Promise<PayoutDetails> => {
+  const { getPayoutDetails } = await import("./payout.service.js");
+  const after = await getPayoutDetails({ guildId, discordTag });
+  if (
+    Math.abs(after.shareReady - (before.ready - released)) <= 1 &&
+    Math.abs(after.distributed - (before.distributed + released)) <= 1
+  )
+    return after;
+  if (attempts <= 1)
+    throw new Error("Updated payout balances did not recalculate as expected.");
+  await new Promise((resolve) =>
+    setTimeout(resolve, READY_AMOUNT_READ_INTERVAL_MS),
+  );
+  return readReleasedPayout(
+    guildId,
+    discordTag,
+    before,
+    released,
+    attempts - 1,
+  );
+};
+
+/**
+ * Reads back release updates and retries while the Unclaimed formula recalculates.
+ * @param worksheet Configured guild worksheet name.
+ * @param updates Planned cell updates to verify.
+ * @param remainingUnclaimed Expected evaluated Unclaimed balance.
+ * @param attempts Maximum remaining verification reads.
+ * @throws When the sheet cannot be read, cells mismatch, or recalculation remains unconfirmed.
+ */
+const verifyReleaseChanges = async (
+  worksheet: string,
+  updates: Parameters<typeof assertPayoutReleaseChanges>[2],
+  remainingUnclaimed: number,
+  attempts = READY_AMOUNT_READ_ATTEMPTS,
+): Promise<void> => {
+  const spreadsheet = await readPayoutSpreadsheet(worksheet, true);
+  try {
+    assertPayoutReleaseChanges(
+      spreadsheet,
+      worksheet,
+      updates,
+      remainingUnclaimed,
+    );
+  } catch (error) {
+    if (
+      !(error instanceof PayoutFinalizationAmountsNotReadyError) ||
+      attempts <= 1
+    )
+      throw error;
+    await new Promise((resolve) =>
+      setTimeout(resolve, READY_AMOUNT_READ_INTERVAL_MS),
+    );
+    return verifyReleaseChanges(
+      worksheet,
+      updates,
+      remainingUnclaimed,
+      attempts - 1,
+    );
+  }
+};
+
+/**
+ * Polls for a marker after an uncertain structural write without repeating that write.
+ * @param worksheet Worksheet containing the temporary column.
+ * @param confirmed Predicate validating the marker and worksheet state.
+ * @param operation Structural operation being reconciled.
+ * @param attempts Maximum remaining spreadsheet reads.
+ * @throws When reads fail, the marker is unsafe, or the operation remains unconfirmed.
+ */
+const waitForReleaseMarker = async (
+  worksheet: string,
+  confirmed: (spreadsheet: sheets_v4.Schema$Spreadsheet) => boolean,
+  operation: "insertion" | "deletion",
+  attempts = READY_AMOUNT_READ_ATTEMPTS,
+): Promise<void> => {
+  let spreadsheet: sheets_v4.Schema$Spreadsheet;
+  try {
+    spreadsheet = await readPayoutSpreadsheet(worksheet, true);
+  } catch (error) {
+    if (attempts <= 1) throw error;
+    logger.warn(
+      "Could not read the temporary release column; retrying.",
+      error,
+    );
+    await new Promise((resolve) =>
+      setTimeout(resolve, READY_AMOUNT_READ_INTERVAL_MS),
+    );
+    return waitForReleaseMarker(worksheet, confirmed, operation, attempts - 1);
+  }
+  if (confirmed(spreadsheet)) return;
+  if (attempts <= 1)
+    throw new Error(
+      `Temporary column ${operation} could not be confirmed; it may still be processing.`,
+    );
+  await new Promise((resolve) =>
+    setTimeout(resolve, READY_AMOUNT_READ_INTERVAL_MS),
+  );
+  return waitForReleaseMarker(worksheet, confirmed, operation, attempts - 1);
+};
+
+/**
+ * Checks whether a Sheets error explicitly reports HTTP 429.
+ * @param error Error returned by the Sheets client.
+ * @returns Whether the write was rejected by a rate limit.
+ */
+const isSheetsRateLimit = (error: unknown): boolean => {
+  const response = error as {
+    code?: string | number;
+    status?: number;
+    response?: { status?: number };
+  };
+  return (
+    response?.code === 429 ||
+    response?.status === 429 ||
+    response?.response?.status === 429
+  );
+};
+
+/**
+ * Writes a release batch once, retrying one explicit rate-limit rejection.
+ * @param requests Atomic Sheets requests to submit.
+ * @param timeout Optional request timeout in milliseconds.
+ * @throws When the write fails or its single rate-limit retry fails.
+ */
+const writeReleaseBatch = async (
+  requests: sheets_v4.Schema$Request[],
+  timeout?: number,
+): Promise<void> => {
+  try {
+    await writePayoutSpreadsheet(requests, timeout);
+  } catch (error) {
+    if (!isSheetsRateLimit(error)) throw error;
+    logger.warn("Payout release write was rate-limited; retrying once.");
+    await new Promise((resolve) =>
+      setTimeout(resolve, READY_AMOUNT_READ_INTERVAL_MS),
+    );
+    await writePayoutSpreadsheet(requests, timeout);
+  }
+};
+
+/**
+ * Checks whether a Sheets response definitively rejected a release write.
+ * @param error Error returned by the Sheets client.
+ * @returns Whether the response confirms rejection rather than an uncertain outcome.
+ */
+const isDefinitiveReleaseFailure = (error: unknown): boolean => {
+  const response = error as { status?: number; response?: { status?: number } };
+  const status = response?.status ?? response?.response?.status;
+  return (
+    isSheetsRateLimit(error) ||
+    isDefinitiveSheetsRejection(error) ||
+    (status != null && status >= 400 && status < 500 && status !== 408)
+  );
+};
+
+/**
+ * Inserts a uniquely marked recalculation column and reconciles uncertain responses.
+ * @param worksheet Configured guild worksheet name.
+ * @param insert Planned temporary-column insertion request.
+ * @param marker Unique identifier shared with the deletion operation.
+ * @throws When the insertion is rejected or cannot be safely confirmed.
+ */
+const insertReleaseTemporaryColumn = async (
+  worksheet: string,
+  insert: sheets_v4.Schema$Request,
+  marker: string,
+): Promise<void> => {
+  const range = insert.insertDimension!.range!;
+  const requests: sheets_v4.Schema$Request[] = [
+    insert,
+    {
+      createDeveloperMetadata: {
+        developerMetadata: {
+          metadataKey: PAYOUT_RELEASE_TEMPORARY_COLUMN_KEY,
+          metadataValue: marker,
+          visibility: "DOCUMENT",
+          location: { dimensionRange: range },
+        },
+      },
+    },
+  ];
+  try {
+    await writeReleaseBatch(requests, RELEASE_COLUMN_TIMEOUT_MS);
+  } catch (error) {
+    if (isDefinitiveReleaseFailure(error)) throw error;
+    logger.warn(
+      "Payout release column insertion was unconfirmed; checking its marker.",
+    );
+    await waitForReleaseMarker(
+      worksheet,
+      (spreadsheet) =>
+        hasPayoutReleaseTemporaryColumn(
+          spreadsheet,
+          worksheet,
+          marker,
+          range.startIndex!,
+        ),
+      "insertion",
+    );
+  }
+};
+
+/**
+ * Deletes the temporary column and atomically records a marker for timeout recovery.
+ * @param worksheet Configured guild worksheet name.
+ * @param remove Planned temporary-column deletion request.
+ * @param marker Unique identifier shared with the insertion operation.
+ * @throws When deletion is rejected or its completion cannot be confirmed.
+ */
+const deleteReleaseTemporaryColumn = async (
+  worksheet: string,
+  remove: sheets_v4.Schema$Request,
+  marker: string,
+): Promise<void> => {
+  const range = remove.deleteDimension!.range!;
+  const requests: sheets_v4.Schema$Request[] = [
+    remove,
+    {
+      createDeveloperMetadata: {
+        developerMetadata: {
+          metadataKey: PAYOUT_RELEASE_DELETION_KEY,
+          metadataValue: marker,
+          visibility: "DOCUMENT",
+          location: { sheetId: range.sheetId },
+        },
+      },
+    },
+  ];
+  try {
+    await writeReleaseBatch(requests, RELEASE_COLUMN_TIMEOUT_MS);
+  } catch (error) {
+    if (isDefinitiveReleaseFailure(error)) throw error;
+    logger.warn(
+      "Payout release column deletion was unconfirmed; checking its marker.",
+    );
+    await waitForReleaseMarker(
+      worksheet,
+      (spreadsheet) =>
+        hasPayoutReleaseDeletionMarker(
+          spreadsheet,
+          worksheet,
+          marker,
+          range.startIndex!,
+          range.sheetId!,
+        ),
+      "deletion",
+    );
+  }
+};
+
+/**
+ * Removes a confirmed deletion marker; cleanup failures are logged and suppressed.
+ * @param marker Unique identifier for the completed release operation.
+ */
+const cleanupReleaseDeletionMarker = async (marker: string): Promise<void> => {
+  try {
+    await writePayoutSpreadsheet([
+      {
+        deleteDeveloperMetadata: {
+          dataFilter: {
+            developerMetadataLookup: {
+              metadataKey: PAYOUT_RELEASE_DELETION_KEY,
+              metadataValue: marker,
+              visibility: "DOCUMENT",
+            },
+          },
+        },
+      },
+    ]);
+  } catch (error) {
+    logger.warn("Could not remove the completed payout release marker:", error);
+  }
+};
+
+/**
+ * Releases a member's ready shares and verifies their updated payout under the spreadsheet queue.
+ * @param guildId Guild whose configured worksheet contains the shares.
+ * @param discordTag Member identity in the payout worksheet and Combined sheet.
+ * @param amount Whole zeny to release, or all ready run and Unclaimed shares.
+ * Numeric releases use positive Unclaimed first; when empty, ready runs fund the release and the remainder is consolidated.
+ * @returns Confirmed payout details and the exact released amount before display truncation.
+ * @throws When preflight fails, or when an attempted write or its verification is unconfirmed.
+ * An unconfirmed write blocks further queued operations until the sheet is inspected and the bot restarts.
+ */
+export const releasePayoutShares = async (
+  guildId: string,
+  discordTag: string,
+  amount: number | "all",
+): Promise<{ details: PayoutDetails; released: number }> =>
+  queuePayoutSheetOperation(async () => {
+    const key = spreadsheetQueueKey();
+    if (uncertainWrites.has(key)) {
+      throw new Error(
+        "A previous Sheets write has an uncertain outcome; resolve it before releasing shares.",
+      );
+    }
+    const worksheet = DISCORD_SETTINGS.payoutWorksheets?.[guildId];
+    if (!worksheet)
+      throw new Error("No payout worksheet is configured for this server.");
+    const spreadsheet = await readPayoutSpreadsheet(worksheet, true);
+    const plan = planPayoutShareRelease(
+      spreadsheet,
+      worksheet,
+      discordTag,
+      amount,
+    );
+    if (!plan.updates.length)
+      throw new Error("There are no ready shares to release.");
+    const before = readPayoutReleaseCombinedBalances(
+      spreadsheet,
+      guildId,
+      discordTag,
+    );
+    let temporaryColumn = false;
+    const marker = randomUUID();
+    try {
+      await writeReleaseBatch(plan.updates);
+      temporaryColumn = true;
+      await insertReleaseTemporaryColumn(worksheet, plan.insert, marker);
+      await deleteReleaseTemporaryColumn(worksheet, plan.remove, marker);
+      temporaryColumn = false;
+      await verifyReleaseChanges(
+        worksheet,
+        plan.updates,
+        plan.remainingUnclaimed,
+      );
+      const details = await readReleasedPayout(
+        guildId,
+        discordTag,
+        before,
+        plan.released,
+      );
+      await cleanupReleaseDeletionMarker(marker);
+      return { details, released: plan.released };
+    } catch (error) {
+      logger.error("Payout share release failed after a Sheets write:", error);
+      uncertainRemovals.add(key);
+      const detail = error instanceof Error ? error.message : String(error);
+      const columnNotice = temporaryColumn
+        ? " and temporary column " +
+          payoutColumnLabel(plan.insert.insertDimension!.range!.startIndex!)
+        : "";
+      throw new Error(
+        `The release may have changed the sheet. Do not retry; inspect ${worksheet}${columnNotice}, resolve the outcome, and restart the bot. ${detail}`,
+      );
+    }
+  });
+
+/**
+ * Marks and hides completed run columns after notifying the configured payout contact.
+ * @param client Discord client used to deliver the payout contact's DM.
+ * @param guildId Guild whose worksheet should be scanned.
+ * @throws When the scan cannot start; individual column failures are logged and reported by DM.
+ */
+export const hideCompletedPayoutColumns = async (
+  client: Client,
+  guildId: string,
+): Promise<void> =>
+  queuePayoutSheetOperation(async () => {
+    if (uncertainWrites.has(spreadsheetQueueKey())) {
+      throw new Error(
+        "A previous Sheets write has an uncertain outcome; completed columns were not checked.",
+      );
+    }
+    const worksheet = DISCORD_SETTINGS.payoutWorksheets?.[guildId];
+    if (!worksheet)
+      throw new Error("No payout worksheet is configured for this server.");
+    const candidates = planCompletedPayoutColumns(
+      await readPayoutSpreadsheet(worksheet),
+      worksheet,
+    );
+    if (!candidates.length) return;
+    const contact = await client.users.fetch(DISCORD_SETTINGS.payoutToPingId);
+    for (const candidate of candidates) {
+      const sheetName = escapeMarkdown(worksheet.replace(/[\r\n]/g, " "));
+      const runName = escapeMarkdown(
+        candidate.title.replace(/[\r\n]/g, " ").slice(0, 300),
+      );
+      const label = `__${sheetName}__ - **${runName}** (column ${candidate.column})`;
+      try {
+        const current = planCompletedPayoutColumns(
+          await readPayoutSpreadsheet(worksheet),
+          worksheet,
+        ).find(
+          (plan) =>
+            plan.column === candidate.column && plan.title === candidate.title,
+        );
+        if (!current)
+          throw new Error(
+            "The run is no longer confirmed fully released at the same column.",
+          );
+        await writePayoutSpreadsheet(current.requests.slice(0, 2));
+        const formatted = await readPayoutSpreadsheet(worksheet);
+        const checked = planCompletedPayoutColumns(formatted, worksheet).some(
+          (plan) =>
+            plan.column === candidate.column && plan.title === candidate.title,
+        );
+        if (!checked)
+          throw new Error("The run changed while marking its headers.");
+        assertCompletedPayoutHeaders(
+          formatted,
+          worksheet,
+          current.requests[0]!.updateCells!.start!.columnIndex!,
+        );
+        try {
+          await contact.send({
+            content: `📝 ${label} is fully released and will be hidden in the sheet.`,
+            allowedMentions: { parse: [] },
+          });
+        } catch (error) {
+          logger.warn(
+            "Could not notify the payout contact about a completed column:",
+            error,
+          );
+          continue;
+        }
+        const refreshed = await readPayoutSpreadsheet(worksheet);
+        const finalPlan = planCompletedPayoutColumns(refreshed, worksheet).find(
+          (plan) =>
+            plan.column === candidate.column && plan.title === candidate.title,
+        );
+        if (!finalPlan)
+          throw new Error("The run changed before its column could be hidden.");
+        assertCompletedPayoutHeaders(
+          refreshed,
+          worksheet,
+          finalPlan.requests[0]!.updateCells!.start!.columnIndex!,
+        );
+        await writePayoutSpreadsheet([finalPlan.requests[2]!]);
+        assertCompletedPayoutHeaders(
+          await readPayoutSpreadsheet(worksheet),
+          worksheet,
+          finalPlan.requests[0]!.updateCells!.start!.columnIndex!,
+          true,
+        );
+      } catch (error) {
+        logger.error("Could not hide a completed payout column:", error);
+        await contact
+          .send({
+            content: `Could not confirm hiding ${label}; inspect the sheet.`,
+            allowedMentions: { parse: [] },
+          })
+          .catch((notificationError: unknown) => {
+            logger.warn(
+              "Could not notify the payout contact about a column failure:",
+              notificationError,
+            );
+          });
+        break;
+      }
+    }
+  });
 
 const failureNotice = (error: unknown): string => {
   const code = (error as { code?: string | number })?.code;

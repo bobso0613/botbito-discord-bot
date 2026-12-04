@@ -13,6 +13,7 @@ import {
   buildPayoutEmbedNotJoined,
 } from "../templates/payout.template.js";
 import type { Command } from "../types/command.js";
+import type { PayoutDetails } from "../types/payout.js";
 import { getInteractionContext } from "../utils/interaction-context.js";
 
 export type PayoutInteraction = ChatInputCommandInteraction | ButtonInteraction;
@@ -43,6 +44,24 @@ export const sendPayout = async (
   await interaction.deferReply(
     isPrivate ? { flags: MessageFlags.Ephemeral } : {},
   );
+  await renderPayout(interaction, isPrivate, selectedUser);
+};
+
+/**
+ * Renders payout details and vending threads on an already deferred interaction.
+ * @param interaction Deferred interaction in a supported guild.
+ * @param isPrivate Whether follow-up pages should be ephemeral.
+ * @param selectedUser Optional user whose payout details should be shown.
+ * @param content Optional text to include with the first payout page.
+ * @param confirmedDetails Optional previously verified balances, avoiding another sheet read.
+ */
+export const renderPayout = async (
+  interaction: PayoutInteraction,
+  isPrivate: boolean,
+  selectedUser: User | null = null,
+  content?: string,
+  confirmedDetails?: PayoutDetails,
+): Promise<void> => {
   const invokingContext = getInteractionContext(interaction);
   const selectedMember = selectedUser
     ? await interaction.guild?.members
@@ -62,23 +81,29 @@ export const sendPayout = async (
         userAvatarUrl: selectedUser.displayAvatarURL(),
       }
     : invokingContext;
-  const details = await getPayoutDetails({
-    guildId: interaction.guildId,
-    discordTag: context.discordTag,
-  });
+  const details =
+    confirmedDetails ??
+    (await getPayoutDetails({
+      guildId: interaction.guildId!,
+      discordTag: context.discordTag,
+    }));
   const vendingThreads = await getCurrentlyVendingThreads(
     interaction.client,
-    interaction.guildId,
+    interaction.guildId!,
     context.userId,
   );
   const embeds =
+    confirmedDetails != null ||
     details.distributed !== 0 ||
     details.pending !== 0 ||
     details.shareReady !== 0 ||
     vendingThreads.length > 0
       ? buildPayoutEmbeds(details, context, vendingThreads)
       : [buildPayoutEmbedNotJoined(context)];
-  await interaction.editReply({ embeds: [embeds[0]!] });
+  await interaction.editReply({
+    ...(content ? { content, allowedMentions: { parse: [] } } : {}),
+    embeds: [embeds[0]!],
+  });
   await embeds.slice(1).reduce(async (previous, embed) => {
     await previous;
     await interaction.followUp({
