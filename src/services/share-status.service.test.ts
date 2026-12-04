@@ -22,6 +22,7 @@ let thread: {
   id: string;
   name: string;
   url: string;
+  locked: boolean;
   setName: jest.Mock<(name: string) => Promise<unknown>>;
   setLocked: jest.Mock<(locked: boolean) => Promise<unknown>>;
   send: jest.Mock<
@@ -63,6 +64,12 @@ const finalizePayoutExport = jest.fn<
         ]
       : [],
 }));
+const readReadyFinalizationPayout =
+  jest.fn<
+    () => Promise<
+      Pick<PayoutSheetFinalizationResult, "shareAmounts" | "payoutTotals">
+    >
+  >();
 let spreadsheetQueue: Promise<void> = Promise.resolve();
 const queuePayoutSheetOperation = async <Result>(
   action: () => Promise<Result>,
@@ -82,6 +89,7 @@ class PayoutSheetNoWriteAttemptError extends Error {
 }
 jest.unstable_mockModule("./payout-sheet-export.service.js", () => ({
   finalizePayoutExport,
+  readReadyFinalizationPayout,
   PayoutSheetNoWriteAttemptError,
   queuePayoutSheetOperation,
 }));
@@ -122,7 +130,8 @@ jest.unstable_mockModule("./guild-settings.service.js", () => ({
   getUserNotificationSettings,
 }));
 
-const { finalizeShareStatus } = await import("./share-status.service.js");
+const { finalizeShareStatus, sendShareNotification } =
+  await import("./share-status.service.js");
 
 const createInteraction = (userId = "organizer", isManager = false) => {
   const usersFetch = jest.fn(async (id: string) => ({
@@ -183,6 +192,7 @@ const resetState = (): void => {
     id: "thread",
     name: "⏳Run Name - 02/11 [instance emoji]",
     url: "https://discord.test/threads/thread",
+    locked: false,
     setName: jest.fn(async (name: string) => {
       thread.name = name;
       return thread;
@@ -215,6 +225,13 @@ const resetState = (): void => {
     },
   };
   save.mockClear();
+  readReadyFinalizationPayout.mockReset().mockResolvedValue({
+    payoutTotals: { totalEarned: 200_000, reimbursements: 50_000 },
+    shareAmounts: [
+      { userId: "111", thisRun: 100_000, totalUnclaimed: 250_000 },
+      { userId: "222", thisRun: 50_000, totalUnclaimed: 300_000 },
+    ],
+  });
   finalizePayoutExport
     .mockReset()
     .mockImplementation(
@@ -240,6 +257,167 @@ const resetState = (): void => {
 
 describe("share status service", () => {
   beforeEach(resetState);
+
+  it("recovers a manually repaired Ready payout once, honoring preferences and preserving Sheets state", async () => {
+    thread.locked = true;
+    entry.shareFinalization = {
+      status: "ready",
+      sheets: "manual",
+      completed: true,
+      locked: true,
+    };
+    getUserNotificationSettings.mockResolvedValue({ "222": false });
+    const firstDm = jest.fn(async (_message: unknown) => undefined);
+    sentDms.set("111", firstDm);
+    const interaction = createInteraction();
+
+    await sendShareNotification(interaction as never);
+    await sendShareNotification(interaction as never);
+
+    expect(readReadyFinalizationPayout).toHaveBeenCalledTimes(1);
+    expect(finalizePayoutExport).not.toHaveBeenCalled();
+    expect(firstDm).toHaveBeenCalledTimes(1);
+    expect(firstDm.mock.calls[0]![0]).toMatchObject({
+      content: expect.stringContaining("has sent a notification"),
+    });
+    expect(interaction.usersFetch).not.toHaveBeenCalledWith("222");
+    expect(thread.send).toHaveBeenCalledTimes(1);
+    expect(thread.send.mock.calls[0]?.[0].content).toContain(
+      "Alice - `100,000 z`",
+    );
+    expect(entry.shareFinalization).toMatchObject({
+      sheets: "manual",
+      dmDeliveries: { "111": "sent", "222": "skipped" },
+    });
+  });
+
+  it("does not notify when verification fails", async () => {
+    thread.locked = true;
+    entry.shareFinalization = {
+      status: "ready",
+      sheets: "manual",
+      completed: true,
+      locked: true,
+    };
+    readReadyFinalizationPayout.mockRejectedValueOnce(new Error("not yellow"));
+    const interaction = createInteraction();
+    await expect(sendShareNotification(interaction as never)).rejects.toThrow(
+      "not yellow",
+    );
+    expect(thread.send).not.toHaveBeenCalled();
+    expect(interaction.usersFetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects unauthorized users and non-recoverable threads", async () => {
+    thread.locked = true;
+    entry.shareFinalization = {
+      status: "ready",
+      sheets: "manual",
+      completed: true,
+      locked: true,
+    };
+    await expect(
+      sendShareNotification(createInteraction("other") as never),
+    ).rejects.toThrow("Only the original organizer");
+    thread.locked = false;
+    await expect(
+      sendShareNotification(createInteraction() as never),
+    ).rejects.toThrow("locked, completed Ready");
+    thread.locked = true;
+    entry.shareFinalization.sheets = "confirmed";
+    await expect(
+      sendShareNotification(createInteraction() as never),
+    ).rejects.toThrow("unconfirmed Sheets");
+    expect(readReadyFinalizationPayout).not.toHaveBeenCalled();
+  });
+
+  it("does not resend failed or interrupted delivery attempts", async () => {
+    thread.locked = true;
+    entry.shareFinalization = {
+      status: "ready",
+      sheets: "manual",
+      completed: true,
+      locked: true,
+      dmDeliveries: { "111": "attempting", "222": "failed" },
+    };
+    const interaction = createInteraction();
+    await sendShareNotification(interaction as never);
+    expect(interaction.usersFetch).not.toHaveBeenCalled();
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining("DM outcome is uncertain"),
+      }),
+    );
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining("DM failed"),
+      }),
+    );
+  });
+
+  it("serializes concurrent recovery requests", async () => {
+    thread.locked = true;
+    entry.shareFinalization = {
+      status: "ready",
+      sheets: "manual",
+      completed: true,
+      locked: true,
+    };
+    const firstDm = jest.fn(async (_message: unknown) => undefined);
+    sentDms.set("111", firstDm);
+    await Promise.all([
+      sendShareNotification(createInteraction() as never),
+      sendShareNotification(createInteraction() as never),
+    ]);
+    expect(readReadyFinalizationPayout).toHaveBeenCalledTimes(1);
+    expect(thread.send).toHaveBeenCalledTimes(1);
+    expect(firstDm).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not send DMs or repeat an uncertain summary", async () => {
+    thread.locked = true;
+    entry.shareFinalization = {
+      status: "ready",
+      sheets: "manual",
+      completed: true,
+      locked: true,
+      summaryMessages: [{ content: "previous summary", status: "attempting" }],
+    };
+    const interaction = createInteraction();
+    await expect(sendShareNotification(interaction as never)).rejects.toThrow(
+      "may have been partially delivered",
+    );
+    expect(thread.send).not.toHaveBeenCalled();
+    expect(interaction.usersFetch).not.toHaveBeenCalled();
+  });
+
+  it("skips negative balances during recovery", async () => {
+    thread.locked = true;
+    entry.shareFinalization = {
+      status: "ready",
+      sheets: "manual",
+      completed: true,
+      locked: true,
+    };
+    readReadyFinalizationPayout.mockResolvedValueOnce({
+      payoutTotals: { totalEarned: 200_000, reimbursements: 50_000 },
+      shareAmounts: [
+        { userId: "111", thisRun: -1, totalUnclaimed: 50_000 },
+        { userId: "222", thisRun: 50_000, totalUnclaimed: 300_000 },
+      ],
+    });
+    const interaction = createInteraction();
+    await sendShareNotification(interaction as never);
+    expect(interaction.usersFetch).not.toHaveBeenCalledWith("111");
+    expect(entry.shareFinalization?.dmDeliveries?.["111"]).toBe(
+      "skipped-negative-balance",
+    );
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining("balance was negative"),
+      }),
+    );
+  });
 
   it("skips opted-out recipients without fetching them or reporting DM failures", async () => {
     getUserNotificationSettings.mockResolvedValue({ "111": false });

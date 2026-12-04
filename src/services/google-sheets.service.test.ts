@@ -110,7 +110,7 @@ describe("google sheets service", () => {
         includeGridData: true,
         ranges: ["'FSN 2026'", "'Combined'"],
         fields:
-          "sheets(properties,developerMetadata,data(startRow,startColumn,columnMetadata(developerMetadata),rowData(values(userEnteredValue,effectiveValue,userEnteredFormat(backgroundColor,backgroundColorStyle),effectiveFormat(backgroundColor,backgroundColorStyle),note))))",
+          "sheets(properties,developerMetadata,data(startRow,startColumn,columnMetadata(hiddenByUser,developerMetadata),rowData(values(userEnteredValue,effectiveValue,userEnteredFormat(backgroundColor,backgroundColorStyle),effectiveFormat(backgroundColor,backgroundColorStyle),note))))",
       }),
       { timeout: 60_000, retry: false },
     );
@@ -119,6 +119,11 @@ describe("google sheets service", () => {
     expect(batchUpdate).toHaveBeenCalledWith(
       { spreadsheetId: "spreadsheet-id", requestBody: { requests } },
       { timeout: 15_000, retry: false },
+    );
+    await writePayoutSpreadsheet(requests, 60_000);
+    expect(batchUpdate).toHaveBeenLastCalledWith(
+      { spreadsheetId: "spreadsheet-id", requestBody: { requests } },
+      { timeout: 60_000, retry: false },
     );
   });
 

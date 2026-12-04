@@ -34,6 +34,35 @@ describe("help command", () => {
       ],
     },
     {
+      command: "/releaseshare",
+      expected: [
+        "configured payout contact",
+        "all yellow run shares green",
+        "nonzero Unclaimed without changing runs",
+        "Negative amounts require a negative balance",
+        "total of all yellow runs",
+        "yellow Unclaimed formula",
+        "evaluated numbers",
+        "empty yellow cells",
+        "separate check",
+        "DMs the payout contact",
+        "hides those columns",
+        "inspect the sheet and do not retry",
+        "**user** (required)",
+        "**amount** (required)",
+      ],
+    },
+    {
+      command: "/sendsharenotification",
+      expected: [
+        "locked, completed Ready payout thread",
+        "manually correct and verify",
+        "without writing to Sheets",
+        "Notification preferences and negative-balance skips",
+        "**verified** (required)",
+      ],
+    },
+    {
       command: "/mycooldowns",
       expected: [
         "cooldownInstanceTypes",

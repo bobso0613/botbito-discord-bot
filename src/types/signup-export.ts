@@ -23,7 +23,7 @@ export interface SignupExportFinalization {
     string,
     "attempting" | "sent" | "failed" | "skipped" | "skipped-negative-balance"
   >;
-  /** Recalculated per-run and total unclaimed amounts retained for interrupted DM recovery. */
+  /** Evaluated per-run and total unclaimed amounts retained for DM and manual-repair recovery. */
   shareAmounts?: Record<string, Omit<PayoutFinalizationShareAmount, "userId">>;
   /** Verified run inputs retained for public reporting after interruption. */
   payoutTotals?: PayoutFinalizationTotals;
@@ -40,7 +40,7 @@ export interface SignupExportFinalization {
   summaryMessages?: NonNullable<SignupExportFinalization["publicMessages"]>;
   /** Whether the payout thread was locked. */
   locked?: boolean;
-  /** True only when the title, public report, thread lock, and required summary are confirmed. */
+  /** True when the title, public report, lock, and any summary required for confirmed Sheets are complete. */
   completed?: boolean;
 }
 

@@ -53,6 +53,7 @@ const queuePayoutSheetOperation = async <Result>(
 };
 jest.unstable_mockModule("../services/payout-sheet-export.service.js", () => ({
   finalizePayoutExport,
+  readReadyFinalizationPayout: jest.fn(),
   queuePayoutSheetOperation,
   PayoutSheetNoWriteAttemptError: class extends Error {},
 }));
