@@ -1,0 +1,70 @@
+name: Trigger Cursor code review
+
+on:
+  workflow_run:
+    workflows: [Sync branch pull request]
+    types: [completed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  trigger-review:
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch != 'main' &&
+      github.event.workflow_run.head_branch != 'release/prod-branch' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Find the branch pull request
+        id: pull-request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH_NAME: ${{ github.event.workflow_run.head_branch }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          number="$(gh pr list \
+            --state open \
+            --base release/prod-branch \
+            --head "$BRANCH_NAME" \
+            --json number,headRepositoryOwner \
+            --jq ".[] | select(.headRepositoryOwner.login == \"$REPOSITORY_OWNER\") | .number" | head -n 1)"
+          if [[ -z "$number" ]]; then
+            echo "No open branch pull request found; skipping review."
+            exit 0
+          fi
+          gh api "repos/$GH_REPO/pulls/$number" > "$RUNNER_TEMP/review-pr.json"
+          echo "found=true" >> "$GITHUB_OUTPUT"
+
+      - name: Trigger Cursor automation
+        if: steps.pull-request.outputs.found == 'true'
+        env:
+          REVIEWER_GUY_API_KEY: ${{ secrets.REVIEWER_GUY_API_KEY }}
+          REVIEWER_GUY_HEADER: ${{ secrets.REVIEWER_GUY_HEADER }}
+          REPOSITORY: ${{ github.repository }}
+          PUSHED_SHA: ${{ github.event.workflow_run.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$REVIEWER_GUY_API_KEY" || "$REVIEWER_GUY_HEADER" != "Authorization: Bearer $REVIEWER_GUY_API_KEY" ]]; then
+            echo "::error::Configure REVIEWER_GUY_HEADER as Authorization: Bearer followed by REVIEWER_GUY_API_KEY."
+            exit 1
+          fi
+          jq -n \
+            --arg repository "$REPOSITORY" \
+            --arg sha "$PUSHED_SHA" \
+            --slurpfile pull_request "$RUNNER_TEMP/review-pr.json" \
+            '{action: "synchronize", repository: {full_name: $repository}, after: $sha, pull_request: $pull_request[0]}' \
+            > "$RUNNER_TEMP/review-payload.json"
+          curl --fail --silent --show-error --output /dev/null \
+            --connect-timeout 10 --max-time 60 \
+            --request POST \
+            --header "$REVIEWER_GUY_HEADER" \
+            --header 'Content-Type: application/json' \
+            --data-binary "@$RUNNER_TEMP/review-payload.json" \
+            'https://api2.cursor.sh/automations/webhook/e176b378-8a15-5561-8f60-0ebb30da86eb'
