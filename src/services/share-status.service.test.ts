@@ -179,6 +179,7 @@ const createInteraction = (userId = "organizer", isManager = false) => {
     },
     usersFetch,
     editReply,
+    followUp: jest.fn(async (_message: unknown) => undefined),
   };
 };
 
@@ -289,6 +290,31 @@ describe("share status service", () => {
       sheets: "manual",
       dmDeliveries: { "111": "sent", "222": "skipped" },
     });
+  });
+
+  it("publishes notification report continuations without mentions", async () => {
+    thread.locked = true;
+    entry.shareFinalization = {
+      status: "ready",
+      sheets: "manual",
+      completed: true,
+      locked: true,
+      dmDeliveries: Object.fromEntries(
+        Array.from({ length: 100 }, (_, index) => [
+          `100000000000000${String(index).padStart(3, "0")}`,
+          "failed" as const,
+        ]),
+      ),
+    };
+    const interaction = createInteraction();
+    await sendShareNotification(interaction as never);
+    expect(interaction.followUp).toHaveBeenCalled();
+    for (const [message] of interaction.followUp.mock.calls) {
+      expect(message).toEqual({
+        content: expect.any(String),
+        allowedMentions: { parse: [] },
+      });
+    }
   });
 
   it("does not notify when verification fails", async () => {
