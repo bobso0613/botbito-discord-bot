@@ -1023,33 +1023,106 @@ describe("payout Sheets synchronization", () => {
     expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
   });
 
-  it("blocks later sheet operations after an uncertain release write", async () => {
-    const logError = jest.spyOn(logger, "error").mockImplementation(() => {});
-    const before = grid();
-    before.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat = {
-      backgroundColor: READY_SHARE_COLOR,
-    };
-    before.sheets![1]!.data![0]!.rowData![2]!.values![2] = {
-      effectiveValue: { numberValue: 100_000 },
-    };
-    before.sheets![1]!.data![0]!.rowData![2]!.values![3] = {
-      effectiveValue: { numberValue: 0 },
-    };
-    readPayoutSpreadsheet.mockResolvedValueOnce(before);
-    const error = new Error("timeout");
-    writePayoutSpreadsheet.mockRejectedValueOnce(error);
-    await expect(
-      releasePayoutShares("499171225046876170", "alice", "all"),
-    ).rejects.toThrow("Do not retry");
-    await expect(
-      queuePayoutSheetOperation(async () => undefined),
-    ).rejects.toThrow("uncertain");
-    expect(logError).toHaveBeenCalledWith(
-      "Payout share release failed after a Sheets write:",
-      error,
-    );
-    logError.mockRestore();
-  });
+  it.each([
+    ["code", { code: 400 }],
+    ["status", { status: 422 }],
+    ["response status", { response: { status: 403 } }],
+  ])(
+    "keeps the queue available after a first-write rejection via %s",
+    async (_source, status) => {
+      const before = grid();
+      before.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat =
+        { backgroundColor: READY_SHARE_COLOR };
+      before.sheets![1]!.data![0]!.rowData![2]!.values![2] = {
+        effectiveValue: { numberValue: 100_000 },
+      };
+      before.sheets![1]!.data![0]!.rowData![2]!.values![3] = {
+        effectiveValue: { numberValue: 0 },
+      };
+      readPayoutSpreadsheet.mockResolvedValueOnce(before);
+      writePayoutSpreadsheet.mockRejectedValueOnce(
+        Object.assign(new Error("rejected"), status),
+      );
+      await expect(
+        releasePayoutShares("499171225046876170", "alice", "all"),
+      ).rejects.toThrow("no changes were made");
+      expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(1);
+      await expect(
+        queuePayoutSheetOperation(async () => "available"),
+      ).resolves.toBe("available");
+    },
+  );
+
+  it.each([
+    ["rejected", Object.assign(new Error("rejected"), { code: 429 }), true],
+    ["timed out", new Error("timeout"), false],
+  ])(
+    "handles a rate-limited first write whose retry %s",
+    async (_outcome, retryError, definitive) => {
+      const warning = jest.spyOn(logger, "warn").mockImplementation(() => {});
+      const logged = jest.spyOn(logger, "error").mockImplementation(() => {});
+      try {
+        const before = grid();
+        before.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat =
+          { backgroundColor: READY_SHARE_COLOR };
+        before.sheets![1]!.data![0]!.rowData![2]!.values![2] = {
+          effectiveValue: { numberValue: 100_000 },
+        };
+        before.sheets![1]!.data![0]!.rowData![2]!.values![3] = {
+          effectiveValue: { numberValue: 0 },
+        };
+        readPayoutSpreadsheet.mockResolvedValueOnce(before);
+        writePayoutSpreadsheet
+          .mockRejectedValueOnce(
+            Object.assign(new Error("rate limited"), { code: 429 }),
+          )
+          .mockRejectedValueOnce(retryError);
+        await expect(
+          releasePayoutShares("499171225046876170", "alice", "all"),
+        ).rejects.toThrow(definitive ? "no changes were made" : "Do not retry");
+        expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(2);
+        const next = queuePayoutSheetOperation(async () => "available");
+        if (definitive) await expect(next).resolves.toBe("available");
+        else await expect(next).rejects.toThrow("uncertain");
+      } finally {
+        warning.mockRestore();
+        logged.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    ["timeout", new Error("timeout")],
+    ["HTTP 408", Object.assign(new Error("timeout"), { status: 408 })],
+    ["HTTP 500", Object.assign(new Error("server error"), { code: 500 })],
+  ])(
+    "blocks later sheet operations after an uncertain first write: %s",
+    async (_kind, error) => {
+      const logError = jest.spyOn(logger, "error").mockImplementation(() => {});
+      const before = grid();
+      before.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat =
+        { backgroundColor: READY_SHARE_COLOR };
+      before.sheets![1]!.data![0]!.rowData![2]!.values![2] = {
+        effectiveValue: { numberValue: 100_000 },
+      };
+      before.sheets![1]!.data![0]!.rowData![2]!.values![3] = {
+        effectiveValue: { numberValue: 0 },
+      };
+      readPayoutSpreadsheet.mockResolvedValueOnce(before);
+      writePayoutSpreadsheet.mockRejectedValueOnce(error);
+      await expect(
+        releasePayoutShares("499171225046876170", "alice", "all"),
+      ).rejects.toThrow("Do not retry");
+      await expect(
+        queuePayoutSheetOperation(async () => undefined),
+      ).rejects.toThrow("uncertain");
+      expect(logError).toHaveBeenCalledWith(
+        "Payout share release failed after a Sheets write:",
+        error,
+      );
+      logError.mockRestore();
+    },
+  );
 
   it("links an explicitly selected matching column and confirms it before syncing history", async () => {
     const existing = grid(true);

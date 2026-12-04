@@ -126,36 +126,6 @@ comma-separated instance names. The matching clear commands remove all
 configured values for a setting. New guilds and the existing guild settings are
 initialized from `src/constants/cooldowns.ts`.
 
-To retrofit missing initials in existing `private/guild-settings/*.json` files:
-
-```sh
-npm run retrofit:cooldown-initials -- --dry-run
-npm run retrofit:cooldown-initials
-```
-
-For production deployments, `npm run build` also emits the migration as
-`dist/scripts/retrofit-cooldown-initials.js`. Run it with Node.js, without `tsx`
-or the source files:
-
-```sh
-npm run build
-npm run retrofit:cooldown-initials:dist -- --dry-run
-npm run retrofit:cooldown-initials:dist
-```
-
-The equivalent direct command is
-`node dist/scripts/retrofit-cooldown-initials.js --dry-run`; omit `--dry-run` to
-apply changes. Both versions resolve `private/guild-settings` relative to the
-project root, not inside `dist`. Deploy that private directory alongside `dist`.
-
-The script selects the first nonblank keyword of four characters or fewer,
-trimming surrounding whitespace and preserving its case. Existing `initials`
-fields are never overwritten; types with no qualifying keyword stay unchanged.
-The dry run only reports proposed changes. Applying the migration creates a
-`.json.initials.bak` backup for each changed file and replaces JSON atomically;
-rerunning it makes no further changes. Stop the bot before applying the script
-to avoid concurrent settings writes, then restart it to load the migrated values.
-
 ### Migrating from the monolithic `discord_settings.json` 🔀
 
 Older deployments stored `payoutGuildIds`, `guildScheduleSourceByGuild`,

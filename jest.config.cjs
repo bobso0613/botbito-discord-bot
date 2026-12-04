@@ -24,8 +24,6 @@ module.exports = {
     "src/commands/remove-export.command.ts",
     "src/commands/stats.command.ts",
     "src/commands/share-status.command.ts",
-    "src/scripts/migrate-signup-exports.ts",
-    "src/scripts/retrofit-cooldown-initials.ts",
     "src/services/google-sheets.service.ts",
     "src/services/payout-sheet-export.service.ts",
     "src/services/payout.service.ts",

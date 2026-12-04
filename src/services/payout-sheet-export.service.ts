@@ -504,9 +504,11 @@ export const releasePayoutShares = async (
       discordTag,
     );
     let temporaryColumn = false;
+    let releaseWritten = false;
     const marker = randomUUID();
     try {
       await writeReleaseBatch(plan.updates);
+      releaseWritten = true;
       temporaryColumn = true;
       await insertReleaseTemporaryColumn(worksheet, plan.insert, marker);
       await deleteReleaseTemporaryColumn(worksheet, plan.remove, marker);
@@ -525,6 +527,12 @@ export const releasePayoutShares = async (
       await cleanupReleaseDeletionMarker(marker);
       return { details, released: plan.released };
     } catch (error) {
+      if (!releaseWritten && isDefinitiveReleaseFailure(error)) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(
+          `Google Sheets rejected the release; no changes were made. ${detail}`,
+        );
+      }
       logger.error("Payout share release failed after a Sheets write:", error);
       uncertainRemovals.add(key);
       const detail = error instanceof Error ? error.message : String(error);
