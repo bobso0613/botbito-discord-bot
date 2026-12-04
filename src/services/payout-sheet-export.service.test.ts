@@ -2,15 +2,20 @@ import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import type { sheets_v4 } from "googleapis";
 import type { SignupExportHistoryEntry } from "../types/signup-export.js";
 import type { PayoutSheetSnapshot } from "../types/payout-sheet-export.js";
+import type { PayoutDetails, PayoutLookup } from "../types/payout.js";
+import { logger } from "../utils/logger.js";
 import {
   buildPendingShareCell,
   PAYOUT_EXPORT_METADATA_KEY,
   READY_SHARE_COLOR,
   NO_SHARE_COLOR,
+  PAYOUT_RELEASE_TEMPORARY_COLUMN_KEY,
+  PAYOUT_RELEASE_DELETION_KEY,
 } from "../utils/payout-sheet-export.js";
 
 jest.unstable_mockModule("../config/discord-settings.js", () => ({
   DISCORD_SETTINGS: {
+    payoutToPingId: "contact",
     payoutWorksheets: {
       "92073842977030144": "Ghostz 2026",
       "499171225046876170": "FSN 2026",
@@ -27,7 +32,12 @@ const readPayoutSpreadsheet =
     ) => Promise<sheets_v4.Schema$Spreadsheet>
   >();
 const writePayoutSpreadsheet =
-  jest.fn<(requests: sheets_v4.Schema$Request[]) => Promise<void>>();
+  jest.fn<
+    (requests: sheets_v4.Schema$Request[], timeout?: number) => Promise<void>
+  >();
+const getPayoutDetails =
+  jest.fn<(lookup: PayoutLookup) => Promise<PayoutDetails>>();
+jest.unstable_mockModule("./payout.service.js", () => ({ getPayoutDetails }));
 jest.unstable_mockModule("./google-sheets.service.js", () => ({
   readPayoutSpreadsheet,
   writePayoutSpreadsheet,
@@ -56,6 +66,8 @@ const {
   removePayoutExportColumn,
   PayoutSheetNoWriteAttemptError,
   queuePayoutSheetOperation,
+  releasePayoutShares,
+  hideCompletedPayoutColumns,
   syncPayoutExport,
 } = await import("./payout-sheet-export.service.js");
 
@@ -219,6 +231,898 @@ describe("payout Sheets synchronization", () => {
     writePayoutSpreadsheet.mockResolvedValue();
     save.mockResolvedValue();
   });
+
+  it("releases shares in separate verified recalculation batches", async () => {
+    const before = grid();
+    const cell = before.sheets![0]!.data![0]!.rowData![9]!.values![6]!;
+    cell.userEnteredFormat = { backgroundColor: READY_SHARE_COLOR };
+    before.sheets![0]!.data![0]!.rowData![9]!.values![7] = {
+      userEnteredValue: { formulaValue: "=300000" },
+      effectiveValue: { numberValue: 300_000 },
+      userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+    };
+    before.sheets![1]!.data![0]!.rowData![2]!.values![2] = {
+      effectiveValue: { numberValue: 400_000 },
+    };
+    before.sheets![1]!.data![0]!.rowData![2]!.values![3] = {
+      effectiveValue: { numberValue: 20 },
+    };
+    const after = structuredClone(before);
+    after.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat = {
+      backgroundColor: NO_SHARE_COLOR,
+    };
+    after.sheets![0]!.data![0]!.rowData![9]!.values![7] = {
+      userEnteredFormat: { backgroundColor: { red: 1, green: 1, blue: 1 } },
+    };
+    readPayoutSpreadsheet
+      .mockResolvedValueOnce(before)
+      .mockResolvedValueOnce(after);
+    getPayoutDetails.mockResolvedValueOnce({
+      pending: 0,
+      shareReady: 0,
+      distributed: 400_020,
+      currency: "z",
+    });
+    const result = await releasePayoutShares(
+      "499171225046876170",
+      "alice",
+      "all",
+    );
+    expect(result).toMatchObject({
+      released: 400_000,
+      details: { distributed: 400_020 },
+    });
+    expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(4);
+    expect(
+      writePayoutSpreadsheet.mock.calls[0]![0][0]!.updateCells,
+    ).toBeDefined();
+    expect(
+      writePayoutSpreadsheet.mock.calls[1]![0][0]!.insertDimension,
+    ).toBeDefined();
+    expect(writePayoutSpreadsheet.mock.calls[1]![1]).toBe(60_000);
+    expect(
+      writePayoutSpreadsheet.mock.calls[1]![0][1]!.createDeveloperMetadata!
+        .developerMetadata,
+    ).toMatchObject({ metadataKey: PAYOUT_RELEASE_TEMPORARY_COLUMN_KEY });
+    expect(
+      writePayoutSpreadsheet.mock.calls[2]![0][0]!.deleteDimension,
+    ).toBeDefined();
+    expect(writePayoutSpreadsheet.mock.calls[2]![1]).toBe(60_000);
+    expect(
+      writePayoutSpreadsheet.mock.calls[2]![0][1]!.createDeveloperMetadata!
+        .developerMetadata,
+    ).toMatchObject({
+      metadataKey: PAYOUT_RELEASE_DELETION_KEY,
+      location: { sheetId: 1 },
+    });
+    expect(
+      writePayoutSpreadsheet.mock.calls[3]![0][0]!.deleteDeveloperMetadata,
+    ).toBeDefined();
+    expect(writePayoutSpreadsheet.mock.invocationCallOrder[1]).toBeLessThan(
+      writePayoutSpreadsheet.mock.invocationCallOrder[2]!,
+    );
+    expect(writePayoutSpreadsheet.mock.invocationCallOrder[2]).toBeLessThan(
+      readPayoutSpreadsheet.mock.invocationCallOrder[1]!,
+    );
+  });
+
+  it("reconciles a timed-out insertion before deleting its marked column", async () => {
+    const warning = jest.spyOn(logger, "warn").mockImplementation(() => {});
+    try {
+      const before = grid();
+      before.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat =
+        { backgroundColor: READY_SHARE_COLOR };
+      before.sheets![1]!.data![0]!.rowData![2]!.values![2] = {
+        effectiveValue: { numberValue: 100_000 },
+      };
+      before.sheets![1]!.data![0]!.rowData![2]!.values![3] = {
+        effectiveValue: { numberValue: 0 },
+      };
+      const inserted = structuredClone(before);
+      for (const row of inserted.sheets![0]!.data![0]!.rowData!)
+        row.values!.splice(7, 0, {});
+      const after = structuredClone(before);
+      after.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat = {
+        backgroundColor: NO_SHARE_COLOR,
+      };
+      readPayoutSpreadsheet
+        .mockResolvedValueOnce(before)
+        .mockResolvedValueOnce(before)
+        .mockImplementationOnce(async () => {
+          inserted.sheets![0]!.developerMetadata = [
+            writePayoutSpreadsheet.mock.calls[1]![0][1]!
+              .createDeveloperMetadata!.developerMetadata!,
+          ];
+          return inserted;
+        })
+        .mockResolvedValueOnce(after);
+      writePayoutSpreadsheet
+        .mockResolvedValueOnce()
+        .mockRejectedValueOnce(new Error("insertion timed out"))
+        .mockResolvedValueOnce();
+      getPayoutDetails.mockResolvedValueOnce({
+        pending: 0,
+        shareReady: 0,
+        distributed: 100_000,
+        currency: "z",
+      });
+      await expect(
+        releasePayoutShares("499171225046876170", "alice", "all"),
+      ).resolves.toMatchObject({ released: 100_000 });
+      expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(4);
+      expect(
+        writePayoutSpreadsheet.mock.calls[2]![0][0]!.deleteDimension,
+      ).toBeDefined();
+      expect(readPayoutSpreadsheet).toHaveBeenCalledTimes(4);
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it("confirms a timed-out deletion without deleting the next column", async () => {
+    const warning = jest.spyOn(logger, "warn").mockImplementation(() => {});
+    try {
+      const before = grid();
+      before.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat =
+        { backgroundColor: READY_SHARE_COLOR };
+      before.sheets![1]!.data![0]!.rowData![2]!.values![2] = {
+        effectiveValue: { numberValue: 100_000 },
+      };
+      before.sheets![1]!.data![0]!.rowData![2]!.values![3] = {
+        effectiveValue: { numberValue: 0 },
+      };
+      const inserted = structuredClone(before);
+      for (const row of inserted.sheets![0]!.data![0]!.rowData!)
+        row.values!.splice(7, 0, {});
+      const after = structuredClone(before);
+      after.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat = {
+        backgroundColor: NO_SHARE_COLOR,
+      };
+      readPayoutSpreadsheet
+        .mockResolvedValueOnce(before)
+        .mockImplementationOnce(async () => {
+          inserted.sheets![0]!.developerMetadata = [
+            writePayoutSpreadsheet.mock.calls[1]![0][1]!
+              .createDeveloperMetadata!.developerMetadata!,
+          ];
+          return inserted;
+        })
+        .mockImplementationOnce(async () => {
+          after.sheets![0]!.developerMetadata = [
+            writePayoutSpreadsheet.mock.calls[2]![0][1]!
+              .createDeveloperMetadata!.developerMetadata!,
+          ];
+          return after;
+        })
+        .mockResolvedValueOnce(after);
+      writePayoutSpreadsheet
+        .mockResolvedValueOnce()
+        .mockResolvedValueOnce()
+        .mockRejectedValueOnce(new Error("deletion timed out"));
+      getPayoutDetails.mockResolvedValueOnce({
+        pending: 0,
+        shareReady: 0,
+        distributed: 100_000,
+        currency: "z",
+      });
+      await expect(
+        releasePayoutShares("499171225046876170", "alice", "all"),
+      ).resolves.toMatchObject({ released: 100_000 });
+      expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(4);
+      expect(
+        writePayoutSpreadsheet.mock.calls.filter(([requests]) =>
+          requests.some((request) => request.deleteDimension),
+        ),
+      ).toHaveLength(1);
+      expect(
+        writePayoutSpreadsheet.mock.calls[3]![0][0]!.deleteDeveloperMetadata,
+      ).toBeDefined();
+      expect(readPayoutSpreadsheet).toHaveBeenCalledTimes(4);
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it("does not repeat an unconfirmed deletion or unblock the spreadsheet", async () => {
+    const warning = jest.spyOn(logger, "warn").mockImplementation(() => {});
+    const logged = jest.spyOn(logger, "error").mockImplementation(() => {});
+    try {
+      const before = grid();
+      before.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat =
+        { backgroundColor: READY_SHARE_COLOR };
+      before.sheets![1]!.data![0]!.rowData![2]!.values![2] = {
+        effectiveValue: { numberValue: 100_000 },
+      };
+      before.sheets![1]!.data![0]!.rowData![2]!.values![3] = {
+        effectiveValue: { numberValue: 0 },
+      };
+      readPayoutSpreadsheet.mockResolvedValue(before);
+      writePayoutSpreadsheet
+        .mockResolvedValueOnce()
+        .mockResolvedValueOnce()
+        .mockRejectedValueOnce(new Error("deletion timed out"));
+      await expect(
+        releasePayoutShares("499171225046876170", "alice", "all"),
+      ).rejects.toThrow("deletion could not be confirmed");
+      expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(3);
+      expect(
+        writePayoutSpreadsheet.mock.calls.filter(([requests]) =>
+          requests.some((request) => request.deleteDimension),
+        ),
+      ).toHaveLength(1);
+      await expect(
+        queuePayoutSheetOperation(async () => undefined),
+      ).rejects.toThrow("uncertain");
+    } finally {
+      warning.mockRestore();
+      logged.mockRestore();
+    }
+  }, 25_000);
+
+  it("does not fail a confirmed release if marker cleanup fails", async () => {
+    const warning = jest.spyOn(logger, "warn").mockImplementation(() => {});
+    try {
+      const before = grid();
+      before.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat =
+        { backgroundColor: READY_SHARE_COLOR };
+      before.sheets![1]!.data![0]!.rowData![2]!.values![2] = {
+        effectiveValue: { numberValue: 100_000 },
+      };
+      before.sheets![1]!.data![0]!.rowData![2]!.values![3] = {
+        effectiveValue: { numberValue: 0 },
+      };
+      const after = structuredClone(before);
+      after.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat = {
+        backgroundColor: NO_SHARE_COLOR,
+      };
+      readPayoutSpreadsheet
+        .mockResolvedValueOnce(before)
+        .mockResolvedValueOnce(after);
+      writePayoutSpreadsheet
+        .mockResolvedValueOnce()
+        .mockResolvedValueOnce()
+        .mockResolvedValueOnce()
+        .mockRejectedValueOnce(new Error("cleanup failed"));
+      getPayoutDetails.mockResolvedValueOnce({
+        pending: 0,
+        shareReady: 0,
+        distributed: 100_000,
+        currency: "z",
+      });
+      await expect(
+        releasePayoutShares("499171225046876170", "alice", "all"),
+      ).resolves.toMatchObject({ released: 100_000 });
+      expect(warning).toHaveBeenCalledWith(
+        "Could not remove the completed payout release marker:",
+        expect.any(Error),
+      );
+      await expect(
+        queuePayoutSheetOperation(async () => "available"),
+      ).resolves.toBe("available");
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it("retries a rate-limited insertion once without repeating the release update", async () => {
+    const warning = jest.spyOn(logger, "warn").mockImplementation(() => {});
+    try {
+      const before = grid();
+      before.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat =
+        { backgroundColor: READY_SHARE_COLOR };
+      before.sheets![1]!.data![0]!.rowData![2]!.values![2] = {
+        effectiveValue: { numberValue: 100_000 },
+      };
+      before.sheets![1]!.data![0]!.rowData![2]!.values![3] = {
+        effectiveValue: { numberValue: 0 },
+      };
+      const after = structuredClone(before);
+      after.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat = {
+        backgroundColor: NO_SHARE_COLOR,
+      };
+      readPayoutSpreadsheet
+        .mockResolvedValueOnce(before)
+        .mockResolvedValueOnce(after);
+      writePayoutSpreadsheet
+        .mockResolvedValueOnce()
+        .mockRejectedValueOnce(
+          Object.assign(new Error("rate limited"), { code: 429 }),
+        )
+        .mockResolvedValueOnce()
+        .mockResolvedValueOnce();
+      getPayoutDetails.mockResolvedValueOnce({
+        pending: 0,
+        shareReady: 0,
+        distributed: 100_000,
+        currency: "z",
+      });
+      await expect(
+        releasePayoutShares("499171225046876170", "alice", "all"),
+      ).resolves.toMatchObject({ released: 100_000 });
+      expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(5);
+      expect(writePayoutSpreadsheet.mock.calls[1]![0]).toEqual(
+        writePayoutSpreadsheet.mock.calls[2]![0],
+      );
+      expect(
+        writePayoutSpreadsheet.mock.calls[3]![0][0]!.deleteDimension,
+      ).toBeDefined();
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it("never repeats an insertion or deletes a column when the timeout remains unconfirmed", async () => {
+    const warning = jest.spyOn(logger, "warn").mockImplementation(() => {});
+    const logged = jest.spyOn(logger, "error").mockImplementation(() => {});
+    try {
+      const before = grid();
+      before.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat =
+        { backgroundColor: READY_SHARE_COLOR };
+      before.sheets![1]!.data![0]!.rowData![2]!.values![2] = {
+        effectiveValue: { numberValue: 100_000 },
+      };
+      before.sheets![1]!.data![0]!.rowData![2]!.values![3] = {
+        effectiveValue: { numberValue: 0 },
+      };
+      readPayoutSpreadsheet.mockResolvedValue(before);
+      writePayoutSpreadsheet
+        .mockResolvedValueOnce()
+        .mockRejectedValueOnce(new Error("insertion timed out"));
+      await expect(
+        releasePayoutShares("499171225046876170", "alice", "all"),
+      ).rejects.toThrow("may still be processing");
+      expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(2);
+      expect(readPayoutSpreadsheet).toHaveBeenCalledTimes(9);
+      await expect(
+        queuePayoutSheetOperation(async () => undefined),
+      ).rejects.toThrow("uncertain");
+    } finally {
+      warning.mockRestore();
+      logged.mockRestore();
+    }
+  }, 25_000);
+
+  it.each([
+    ["share update", 0],
+    ["column deletion", 2],
+  ] as const)(
+    "retries a rejected rate-limited %s once",
+    async (_operation, failedWrite) => {
+      const warning = jest.spyOn(logger, "warn").mockImplementation(() => {});
+      try {
+        const before = grid();
+        before.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat =
+          { backgroundColor: READY_SHARE_COLOR };
+        before.sheets![1]!.data![0]!.rowData![2]!.values![2] = {
+          effectiveValue: { numberValue: 100_000 },
+        };
+        before.sheets![1]!.data![0]!.rowData![2]!.values![3] = {
+          effectiveValue: { numberValue: 0 },
+        };
+        const after = structuredClone(before);
+        after.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat =
+          { backgroundColor: NO_SHARE_COLOR };
+        readPayoutSpreadsheet
+          .mockResolvedValueOnce(before)
+          .mockResolvedValueOnce(after);
+        for (let index = 0; index < failedWrite; index += 1)
+          writePayoutSpreadsheet.mockResolvedValueOnce();
+        writePayoutSpreadsheet.mockRejectedValueOnce(
+          Object.assign(new Error("rate limited"), {
+            response: { status: 429 },
+          }),
+        );
+        getPayoutDetails.mockResolvedValueOnce({
+          pending: 0,
+          shareReady: 0,
+          distributed: 100_000,
+          currency: "z",
+        });
+        await expect(
+          releasePayoutShares("499171225046876170", "alice", "all"),
+        ).resolves.toMatchObject({ released: 100_000 });
+        expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(5);
+        expect(writePayoutSpreadsheet.mock.calls[failedWrite]).toEqual(
+          writePayoutSpreadsheet.mock.calls[failedWrite + 1],
+        );
+      } finally {
+        warning.mockRestore();
+      }
+    },
+  );
+
+  it("notifies the payout contact before rechecking and hiding a completed column", async () => {
+    const completed = grid(true);
+    completed.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat =
+      { backgroundColor: NO_SHARE_COLOR };
+    const formatted = structuredClone(completed);
+    for (const row of [5, 7])
+      formatted.sheets![0]!.data![0]!.rowData![
+        row
+      ]!.values![6]!.userEnteredFormat = { backgroundColor: NO_SHARE_COLOR };
+    const hidden = structuredClone(formatted);
+    hidden.sheets![0]!.data![0]!.columnMetadata = Array.from(
+      { length: 7 },
+      (_, index) => (index === 6 ? { hiddenByUser: true } : {}),
+    );
+    readPayoutSpreadsheet
+      .mockResolvedValueOnce(completed)
+      .mockResolvedValueOnce(completed)
+      .mockResolvedValueOnce(formatted)
+      .mockResolvedValueOnce(formatted)
+      .mockResolvedValueOnce(hidden);
+    const send = jest
+      .fn<(_message: unknown) => Promise<void>>()
+      .mockResolvedValue();
+    const client = {
+      users: {
+        fetch: jest
+          .fn<(_id: string) => Promise<{ send: typeof send }>>()
+          .mockResolvedValue({ send }),
+      },
+    };
+    await hideCompletedPayoutColumns(client as never, "499171225046876170");
+    expect(client.users.fetch).toHaveBeenCalledWith("contact");
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content:
+          "📝 __FSN 2026__ - **ET 29/10** (column G) is fully released and will be hidden in the sheet.",
+      }),
+    );
+    expect(writePayoutSpreadsheet.mock.invocationCallOrder[0]).toBeLessThan(
+      send.mock.invocationCallOrder[0]!,
+    );
+    expect(send.mock.invocationCallOrder[0]).toBeLessThan(
+      writePayoutSpreadsheet.mock.invocationCallOrder[1]!,
+    );
+    expect(readPayoutSpreadsheet).toHaveBeenCalledTimes(5);
+    const requests = writePayoutSpreadsheet.mock.calls[0]![0];
+    expect(
+      requests.map((request) => request.updateCells?.start?.rowIndex),
+    ).toEqual([5, 7]);
+    expect(
+      writePayoutSpreadsheet.mock.calls[1]![0][0]!.updateDimensionProperties,
+    ).toMatchObject({
+      range: { startIndex: 6, endIndex: 7 },
+      properties: { hiddenByUser: true },
+    });
+  });
+
+  it("does not hide a completed column when its DM cannot be delivered", async () => {
+    const warning = jest.spyOn(logger, "warn").mockImplementation(() => {});
+    try {
+      const completed = grid(true);
+      completed.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat =
+        { backgroundColor: NO_SHARE_COLOR };
+      const formatted = structuredClone(completed);
+      for (const row of [5, 7])
+        formatted.sheets![0]!.data![0]!.rowData![
+          row
+        ]!.values![6]!.userEnteredFormat = { backgroundColor: NO_SHARE_COLOR };
+      readPayoutSpreadsheet
+        .mockResolvedValueOnce(completed)
+        .mockResolvedValueOnce(completed)
+        .mockResolvedValueOnce(formatted);
+      const send = jest
+        .fn<(_message: unknown) => Promise<void>>()
+        .mockRejectedValue(new Error("DMs disabled"));
+      const client = {
+        users: {
+          fetch: jest
+            .fn<() => Promise<{ send: typeof send }>>()
+            .mockResolvedValue({ send }),
+        },
+      };
+      await hideCompletedPayoutColumns(client as never, "499171225046876170");
+      expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(1);
+      expect(
+        writePayoutSpreadsheet.mock.calls[0]![0].every(
+          (request) => request.updateCells,
+        ),
+      ).toBe(true);
+      expect(warning).toHaveBeenCalled();
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it("does not hide a column that changes after the notification", async () => {
+    const logged = jest.spyOn(logger, "error").mockImplementation(() => {});
+    try {
+      const completed = grid(true);
+      completed.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat =
+        { backgroundColor: NO_SHARE_COLOR };
+      const formatted = structuredClone(completed);
+      for (const row of [5, 7])
+        formatted.sheets![0]!.data![0]!.rowData![
+          row
+        ]!.values![6]!.userEnteredFormat = { backgroundColor: NO_SHARE_COLOR };
+      const changed = grid(true);
+      readPayoutSpreadsheet
+        .mockResolvedValueOnce(completed)
+        .mockResolvedValueOnce(completed)
+        .mockResolvedValueOnce(formatted)
+        .mockResolvedValueOnce(changed);
+      const send = jest
+        .fn<(_message: unknown) => Promise<void>>()
+        .mockResolvedValue();
+      const client = {
+        users: {
+          fetch: jest
+            .fn<() => Promise<{ send: typeof send }>>()
+            .mockResolvedValue({ send }),
+        },
+      };
+      await hideCompletedPayoutColumns(client as never, "499171225046876170");
+      expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls[1]![0]).toEqual(
+        expect.objectContaining({
+          content: expect.stringContaining("Could not confirm hiding"),
+        }),
+      );
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it("does not notify again for an already hidden completed column", async () => {
+    const completed = grid(true);
+    completed.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat =
+      { backgroundColor: NO_SHARE_COLOR };
+    completed.sheets![0]!.data!.push({
+      startColumn: 6,
+      columnMetadata: [{ hiddenByUser: true }],
+    });
+    readPayoutSpreadsheet.mockResolvedValueOnce(completed);
+    const client = { users: { fetch: jest.fn() } };
+    await hideCompletedPayoutColumns(client as never, "499171225046876170");
+    expect(client.users.fetch).not.toHaveBeenCalled();
+    expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+  });
+
+  it("does not hide when the headers are not confirmed green", async () => {
+    const logged = jest.spyOn(logger, "error").mockImplementation(() => {});
+    try {
+      const completed = grid(true);
+      completed.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat =
+        { backgroundColor: NO_SHARE_COLOR };
+      readPayoutSpreadsheet.mockResolvedValue(completed);
+      const send = jest
+        .fn<(_message: unknown) => Promise<void>>()
+        .mockResolvedValue();
+      const client = {
+        users: {
+          fetch: jest
+            .fn<() => Promise<{ send: typeof send }>>()
+            .mockResolvedValue({ send }),
+        },
+      };
+      await hideCompletedPayoutColumns(client as never, "499171225046876170");
+      expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining("Could not confirm hiding"),
+        }),
+      );
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it.each([
+    ["insert", 1],
+    ["delete", 2],
+  ] as const)(
+    "warns about the temporary column when %s is unconfirmed",
+    async (_operation, failedWrite) => {
+      const logError = jest.spyOn(logger, "error").mockImplementation(() => {});
+      try {
+        const before = grid();
+        before.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat =
+          { backgroundColor: READY_SHARE_COLOR };
+        before.sheets![1]!.data![0]!.rowData![2]!.values![2] = {
+          effectiveValue: { numberValue: 100_000 },
+        };
+        before.sheets![1]!.data![0]!.rowData![2]!.values![3] = {
+          effectiveValue: { numberValue: 0 },
+        };
+        readPayoutSpreadsheet.mockResolvedValueOnce(before);
+        for (let index = 0; index < failedWrite; index += 1)
+          writePayoutSpreadsheet.mockResolvedValueOnce();
+        writePayoutSpreadsheet.mockRejectedValueOnce(
+          Object.assign(new Error("rejected"), { code: 403 }),
+        );
+        await expect(
+          releasePayoutShares("499171225046876170", "alice", "all"),
+        ).rejects.toThrow("temporary column H");
+        expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(failedWrite + 1);
+        expect(readPayoutSpreadsheet).toHaveBeenCalledTimes(1);
+        await expect(
+          queuePayoutSheetOperation(async () => undefined),
+        ).rejects.toThrow("uncertain");
+      } finally {
+        logError.mockRestore();
+      }
+    },
+  );
+
+  it("waits for a partial Unclaimed formula release to recalculate", async () => {
+    const before = grid();
+    const rows = before.sheets![0]!.data![0]!.rowData!;
+    rows[9]!.values![6]!.userEnteredFormat = {
+      backgroundColor: READY_SHARE_COLOR,
+    };
+    rows[9]!.values![7] = {
+      userEnteredValue: { formulaValue: "=100000+200000" },
+      effectiveValue: { numberValue: 300_000 },
+      userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+    };
+    before.sheets![1]!.data![0]!.rowData![2]!.values![2] = {
+      effectiveValue: { numberValue: 400_000 },
+    };
+    before.sheets![1]!.data![0]!.rowData![2]!.values![3] = {
+      effectiveValue: { numberValue: 20 },
+    };
+    const stale = structuredClone(before);
+    const staleCells = stale.sheets![0]!.data![0]!.rowData![9]!.values!;
+    staleCells[7]!.userEnteredValue = {
+      formulaValue: "=(100000+200000)-150000",
+    };
+    const recalculated = structuredClone(stale);
+    recalculated.sheets![0]!.data![0]!.rowData![9]!.values![7]!.effectiveValue =
+      { numberValue: 150_000 };
+    readPayoutSpreadsheet
+      .mockResolvedValueOnce(before)
+      .mockResolvedValueOnce(stale)
+      .mockResolvedValueOnce(recalculated);
+    getPayoutDetails.mockResolvedValueOnce({
+      pending: 0,
+      shareReady: 250_000,
+      distributed: 150_020,
+      currency: "z",
+    });
+    const operation = releasePayoutShares(
+      "499171225046876170",
+      "alice",
+      150_000,
+    );
+    await expect(operation).resolves.toMatchObject({
+      released: 150_000,
+      details: { shareReady: 250_000, distributed: 150_020 },
+    });
+    expect(
+      writePayoutSpreadsheet.mock.calls[0]![0][0]!.updateCells!.rows![0]!
+        .values![0]!.userEnteredValue,
+    ).toEqual({ formulaValue: "=(100000+200000)-150000" });
+    expect(writePayoutSpreadsheet.mock.calls[0]![0]).toHaveLength(1);
+    expect(
+      writePayoutSpreadsheet.mock.calls[0]![0][0]!.updateCells!.start!
+        .columnIndex,
+    ).toBe(7);
+    expect(readPayoutSpreadsheet).toHaveBeenCalledTimes(3);
+    expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(4);
+  });
+
+  it("consolidates ready runs into Unclaimed and verifies a partial release", async () => {
+    const before = grid();
+    const rows = before.sheets![0]!.data![0]!.rowData!;
+    rows[9]!.values![6]!.userEnteredFormat = {
+      backgroundColor: READY_SHARE_COLOR,
+    };
+    before.sheets![1]!.data![0]!.rowData![2]!.values![2] = {
+      effectiveValue: { numberValue: 100_000 },
+    };
+    before.sheets![1]!.data![0]!.rowData![2]!.values![3] = {
+      effectiveValue: { numberValue: 0 },
+    };
+    const after = structuredClone(before);
+    const cells = after.sheets![0]!.data![0]!.rowData![9]!.values!;
+    cells[6]!.userEnteredFormat = { backgroundColor: NO_SHARE_COLOR };
+    cells[7] = {
+      userEnteredValue: { formulaValue: "=(G10)-30000" },
+      effectiveValue: { numberValue: 70_000 },
+      userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+    };
+    readPayoutSpreadsheet
+      .mockResolvedValueOnce(before)
+      .mockResolvedValueOnce(after);
+    getPayoutDetails.mockResolvedValueOnce({
+      pending: 0,
+      shareReady: 70_000,
+      distributed: 30_000,
+      currency: "z",
+    });
+    await expect(
+      releasePayoutShares("499171225046876170", "alice", 30_000),
+    ).resolves.toMatchObject({
+      released: 30_000,
+      details: { shareReady: 70_000, distributed: 30_000 },
+    });
+    const updates = writePayoutSpreadsheet.mock.calls[0]![0];
+    expect(updates).toHaveLength(2);
+    expect(updates[0]!.updateCells!.start!.columnIndex).toBe(6);
+    expect(
+      updates[1]!.updateCells!.rows![0]!.values![0]!.userEnteredValue,
+    ).toEqual({ formulaValue: "=(G10)-30000" });
+    expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(4);
+  });
+
+  it("verifies a partial negative release from ready runs", async () => {
+    const before = grid();
+    const cell = before.sheets![0]!.data![0]!.rowData![9]!.values![6]!;
+    cell.effectiveValue = { numberValue: -100_000 };
+    cell.userEnteredFormat = { backgroundColor: READY_SHARE_COLOR };
+    before.sheets![1]!.data![0]!.rowData![2]!.values![2] = {
+      effectiveValue: { numberValue: -100_000 },
+    };
+    before.sheets![1]!.data![0]!.rowData![2]!.values![3] = {
+      effectiveValue: { numberValue: 0 },
+    };
+    const after = structuredClone(before);
+    const cells = after.sheets![0]!.data![0]!.rowData![9]!.values!;
+    cells[6]!.userEnteredFormat = { backgroundColor: NO_SHARE_COLOR };
+    cells[7] = {
+      userEnteredValue: { formulaValue: "=(G10)-(-30000)" },
+      effectiveValue: { numberValue: -70_000 },
+      userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+    };
+    readPayoutSpreadsheet
+      .mockResolvedValueOnce(before)
+      .mockResolvedValueOnce(after);
+    getPayoutDetails.mockResolvedValueOnce({
+      pending: 0,
+      shareReady: -70_000,
+      distributed: -30_000,
+      currency: "z",
+    });
+    await expect(
+      releasePayoutShares("499171225046876170", "alice", -30_000),
+    ).resolves.toMatchObject({ released: -30_000 });
+    expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(4);
+  });
+
+  it("does not write for a zero release with empty Unclaimed", async () => {
+    const before = grid();
+    before.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat = {
+      backgroundColor: READY_SHARE_COLOR,
+    };
+    readPayoutSpreadsheet.mockResolvedValueOnce(before);
+    await expect(
+      releasePayoutShares("499171225046876170", "alice", 0),
+    ).rejects.toThrow("nonzero whole zeny");
+    expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+  });
+
+  it("does not write when ready run shares cannot cover an empty-Unclaimed release", async () => {
+    const before = grid();
+    before.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat = {
+      backgroundColor: READY_SHARE_COLOR,
+    };
+    readPayoutSpreadsheet.mockResolvedValueOnce(before);
+    await expect(
+      releasePayoutShares("499171225046876170", "alice", 100_001),
+    ).rejects.toThrow("insufficient");
+    expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+  });
+
+  it("does not write when Unclaimed cannot cover a numeric release", async () => {
+    const before = grid();
+    before.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat = {
+      backgroundColor: READY_SHARE_COLOR,
+    };
+    before.sheets![0]!.data![0]!.rowData![9]!.values![7] = {
+      userEnteredValue: { numberValue: 50_000 },
+      effectiveValue: { numberValue: 50_000 },
+      userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+    };
+    readPayoutSpreadsheet.mockResolvedValueOnce(before);
+    await expect(
+      releasePayoutShares("499171225046876170", "alice", 60_000),
+    ).rejects.toThrow("Unclaimed is insufficient");
+    expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["code", { code: 400 }],
+    ["status", { status: 422 }],
+    ["response status", { response: { status: 403 } }],
+  ])(
+    "keeps the queue available after a first-write rejection via %s",
+    async (_source, status) => {
+      const before = grid();
+      before.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat =
+        { backgroundColor: READY_SHARE_COLOR };
+      before.sheets![1]!.data![0]!.rowData![2]!.values![2] = {
+        effectiveValue: { numberValue: 100_000 },
+      };
+      before.sheets![1]!.data![0]!.rowData![2]!.values![3] = {
+        effectiveValue: { numberValue: 0 },
+      };
+      readPayoutSpreadsheet.mockResolvedValueOnce(before);
+      writePayoutSpreadsheet.mockRejectedValueOnce(
+        Object.assign(new Error("rejected"), status),
+      );
+      await expect(
+        releasePayoutShares("499171225046876170", "alice", "all"),
+      ).rejects.toThrow("no changes were made");
+      expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(1);
+      await expect(
+        queuePayoutSheetOperation(async () => "available"),
+      ).resolves.toBe("available");
+    },
+  );
+
+  it.each([
+    ["rejected", Object.assign(new Error("rejected"), { code: 429 }), true],
+    ["timed out", new Error("timeout"), false],
+  ])(
+    "handles a rate-limited first write whose retry %s",
+    async (_outcome, retryError, definitive) => {
+      const warning = jest.spyOn(logger, "warn").mockImplementation(() => {});
+      const logged = jest.spyOn(logger, "error").mockImplementation(() => {});
+      try {
+        const before = grid();
+        before.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat =
+          { backgroundColor: READY_SHARE_COLOR };
+        before.sheets![1]!.data![0]!.rowData![2]!.values![2] = {
+          effectiveValue: { numberValue: 100_000 },
+        };
+        before.sheets![1]!.data![0]!.rowData![2]!.values![3] = {
+          effectiveValue: { numberValue: 0 },
+        };
+        readPayoutSpreadsheet.mockResolvedValueOnce(before);
+        writePayoutSpreadsheet
+          .mockRejectedValueOnce(
+            Object.assign(new Error("rate limited"), { code: 429 }),
+          )
+          .mockRejectedValueOnce(retryError);
+        await expect(
+          releasePayoutShares("499171225046876170", "alice", "all"),
+        ).rejects.toThrow(definitive ? "no changes were made" : "Do not retry");
+        expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(2);
+        const next = queuePayoutSheetOperation(async () => "available");
+        if (definitive) await expect(next).resolves.toBe("available");
+        else await expect(next).rejects.toThrow("uncertain");
+      } finally {
+        warning.mockRestore();
+        logged.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    ["timeout", new Error("timeout")],
+    ["HTTP 408", Object.assign(new Error("timeout"), { status: 408 })],
+    ["HTTP 500", Object.assign(new Error("server error"), { code: 500 })],
+  ])(
+    "blocks later sheet operations after an uncertain first write: %s",
+    async (_kind, error) => {
+      const logError = jest.spyOn(logger, "error").mockImplementation(() => {});
+      const before = grid();
+      before.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat =
+        { backgroundColor: READY_SHARE_COLOR };
+      before.sheets![1]!.data![0]!.rowData![2]!.values![2] = {
+        effectiveValue: { numberValue: 100_000 },
+      };
+      before.sheets![1]!.data![0]!.rowData![2]!.values![3] = {
+        effectiveValue: { numberValue: 0 },
+      };
+      readPayoutSpreadsheet.mockResolvedValueOnce(before);
+      writePayoutSpreadsheet.mockRejectedValueOnce(error);
+      await expect(
+        releasePayoutShares("499171225046876170", "alice", "all"),
+      ).rejects.toThrow("Do not retry");
+      await expect(
+        queuePayoutSheetOperation(async () => undefined),
+      ).rejects.toThrow("uncertain");
+      expect(logError).toHaveBeenCalledWith(
+        "Payout share release failed after a Sheets write:",
+        error,
+      );
+      logError.mockRestore();
+    },
+  );
 
   it("links an explicitly selected matching column and confirms it before syncing history", async () => {
     const existing = grid(true);

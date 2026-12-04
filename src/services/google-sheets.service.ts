@@ -77,6 +77,10 @@ export const readSheetValues = async (
 export const readCombinedPayoutSheetRows = async (): Promise<SheetRow[]> =>
   readSheetValues(COMBINED_PAYOUT_SHEET_RANGE);
 
+/**
+ * Adds column-scoped developer metadata to the sheet metadata list, deduplicating by metadata ID.
+ * @param sheet Worksheet whose grid blocks contain column metadata; mutated in place.
+ */
 const collectSheetMetadata = (sheet: sheets_v4.Schema$Sheet): void => {
   const metadata = [...(sheet.developerMetadata ?? [])];
   const seenIds = new Set(
@@ -98,7 +102,7 @@ const collectSheetMetadata = (sheet: sheets_v4.Schema$Sheet): void => {
 
 /**
  * Reads the configured guild tab and Combined, or all tabs for a retained identity migration.
- * Includes formulas, effective colors, notes, and developer metadata for preflight validation.
+ * Includes formulas, effective colors, notes, hidden-column state, and developer metadata.
  * @param worksheet Guild worksheet selected by payoutWorksheets in Discord settings.
  * @param includeAllWorksheets Include other guild identities to preserve cross-guild balances on rename.
  * @returns Grid data and properties required to build one atomic batch.
@@ -117,7 +121,7 @@ export const readPayoutSpreadsheet = async (
         : { ranges: [`'${worksheet.replaceAll("'", "''")}'`, "'Combined'"] }),
       includeGridData: true,
       fields:
-        "sheets(properties,developerMetadata,data(startRow,startColumn,columnMetadata(developerMetadata),rowData(values(userEnteredValue,effectiveValue,userEnteredFormat(backgroundColor,backgroundColorStyle),effectiveFormat(backgroundColor,backgroundColorStyle),note))))",
+        "sheets(properties,developerMetadata,data(startRow,startColumn,columnMetadata(hiddenByUser,developerMetadata),rowData(values(userEnteredValue,effectiveValue,userEnteredFormat(backgroundColor,backgroundColorStyle),effectiveFormat(backgroundColor,backgroundColorStyle),note))))",
     },
     { timeout: 60_000, retry: false },
   );
@@ -126,13 +130,15 @@ export const readPayoutSpreadsheet = async (
 };
 
 /**
- * Applies a validated batch once with a 15-second request timeout and no automatic retries.
- * Uncertain outcomes are reconciled by Export ID on a later explicit sync attempt.
+ * Applies a validated batch once with no automatic retries.
+ * Callers must reconcile uncertain outcomes before repeating non-idempotent writes.
  * @param requests Ordered structural, formatting, formula, and identity requests.
+ * @param timeout Request timeout in milliseconds; defaults to 15 seconds.
  * @throws When Google rejects the entire atomic batch or its confirmation is unavailable.
  */
 export const writePayoutSpreadsheet = async (
   requests: sheets_v4.Schema$Request[],
+  timeout = 15_000,
 ): Promise<void> => {
   const { sheets, spreadsheetId } = await getSheetsClient();
   await sheets.spreadsheets.batchUpdate(
@@ -140,6 +146,6 @@ export const writePayoutSpreadsheet = async (
       spreadsheetId,
       requestBody: { requests },
     },
-    { timeout: 15_000, retry: false },
+    { timeout, retry: false },
   );
 };

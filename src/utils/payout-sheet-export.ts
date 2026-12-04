@@ -2286,6 +2286,641 @@ const hasFinalShareColor = (
   );
 };
 
+/** Metadata key used to reconcile a temporary release column after an uncertain insertion. */
+export const PAYOUT_RELEASE_TEMPORARY_COLUMN_KEY =
+  "botbito-release-temporary-v1";
+
+/** Metadata key used to confirm a release's temporary-column deletion. */
+export const PAYOUT_RELEASE_DELETION_KEY = "botbito-release-deleted-v1";
+
+/**
+ * Confirms an exact marked, empty temporary column before attempting its deletion.
+ * @param spreadsheet Fresh spreadsheet grid and normalized column metadata.
+ * @param worksheet Configured worksheet name.
+ * @param marker Unique insertion marker value.
+ * @param column Expected zero-based temporary column index.
+ * @returns Whether the insertion is confirmed; false means its outcome remains uncertain.
+ * @throws When a found marker is ambiguous or the marked column is unsafe to delete.
+ */
+export const hasPayoutReleaseTemporaryColumn = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  worksheet: string,
+  marker: string,
+  column: number,
+): boolean => {
+  const matches = (spreadsheet.sheets ?? []).flatMap((sheet) =>
+    (sheet.developerMetadata ?? [])
+      .filter(
+        (entry) =>
+          entry.metadataKey === PAYOUT_RELEASE_TEMPORARY_COLUMN_KEY &&
+          entry.metadataValue === marker,
+      )
+      .map((entry) => ({ sheet, entry })),
+  );
+  if (!matches.length) return false;
+  if (matches.length !== 1)
+    throw new Error("Temporary release column marker is ambiguous.");
+  const { sheet, entry } = matches[0]!;
+  const range = entry.location?.dimensionRange;
+  if (
+    sheet.properties?.title !== worksheet ||
+    range?.sheetId !== sheet.properties?.sheetId ||
+    range?.dimension !== "COLUMNS" ||
+    range.startIndex !== column ||
+    range.endIndex !== column + 1
+  ) {
+    throw new Error(
+      "Temporary release column marker is in an unexpected location.",
+    );
+  }
+  const grid = sheetGrid(sheet);
+  const otherMetadata = (sheet.developerMetadata ?? []).some((candidate) => {
+    const location = candidate.location?.dimensionRange;
+    return (
+      candidate !== entry &&
+      location?.dimension === "COLUMNS" &&
+      location.sheetId === range.sheetId &&
+      (location.startIndex ?? 0) <= column &&
+      (location.endIndex ?? column + 1) > column
+    );
+  });
+  if (
+    findUnclaimedColumn(grid[4] ?? []) !== column + 1 ||
+    grid.some((row) => cellHasContent(row[column]))
+  ) {
+    throw new Error(
+      "The marked temporary column is not empty or is no longer before Unclaimed.",
+    );
+  }
+  if (otherMetadata)
+    throw new Error("The marked temporary column has unexpected metadata.");
+  return true;
+};
+
+/**
+ * Confirms a marked deletion restored the expected Unclaimed boundary.
+ * @param spreadsheet Fresh spreadsheet grid and normalized metadata.
+ * @param worksheet Configured worksheet name.
+ * @param marker Unique release operation marker value.
+ * @param column Expected zero-based Unclaimed column index after deletion.
+ * @param sheetId Expected worksheet identifier.
+ * @returns Whether the deletion is confirmed; false means its outcome remains uncertain.
+ * @throws When the deletion marker or worksheet boundary is inconsistent.
+ */
+export const hasPayoutReleaseDeletionMarker = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  worksheet: string,
+  marker: string,
+  column: number,
+  sheetId: number,
+): boolean => {
+  const matches = (spreadsheet.sheets ?? []).flatMap((sheet) =>
+    (sheet.developerMetadata ?? [])
+      .filter(
+        (entry) =>
+          entry.metadataKey === PAYOUT_RELEASE_DELETION_KEY &&
+          entry.metadataValue === marker,
+      )
+      .map((entry) => ({ sheet, entry })),
+  );
+  if (!matches.length) return false;
+  if (matches.length !== 1)
+    throw new Error("Temporary release deletion marker is ambiguous.");
+  const { sheet, entry } = matches[0]!;
+  if (
+    sheet.properties?.title !== worksheet ||
+    sheet.properties?.sheetId !== sheetId ||
+    entry.location?.sheetId !== sheetId ||
+    entry.location?.dimensionRange ||
+    findUnclaimedColumn(sheetGrid(sheet)[4] ?? []) !== column ||
+    hasPayoutReleaseTemporaryColumn(spreadsheet, worksheet, marker, column)
+  ) {
+    throw new Error(
+      "Temporary release deletion is not confirmed at the expected worksheet boundary.",
+    );
+  }
+  return true;
+};
+
+/**
+ * Checks whether a column is marked hidden by the user in any grid block.
+ * @param sheet Worksheet containing column metadata.
+ * @param column Zero-based column index.
+ * @returns Whether the column is hidden by the user.
+ */
+const isPayoutColumnHidden = (
+  sheet: sheets_v4.Schema$Sheet,
+  column: number,
+): boolean =>
+  (sheet.data ?? []).some((block) =>
+    Boolean(
+      block.columnMetadata?.[column - (block.startColumn ?? 0)]?.hiddenByUser,
+    ),
+  );
+
+/**
+ * Plans header formatting and hiding for titled, visible runs with only green participant cells.
+ * @param spreadsheet Current payout worksheet grid and column metadata.
+ * @param worksheet Configured guild worksheet name.
+ * @returns One plan per completed run, excluding the Unclaimed column.
+ */
+export const planCompletedPayoutColumns = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  worksheet: string,
+): { title: string; column: string; requests: Request[] }[] => {
+  const sheet = spreadsheet.sheets?.find(
+    (candidate) => candidate.properties?.title === worksheet,
+  );
+  const sheetId = sheet?.properties?.sheetId;
+  if (!sheet || sheetId == null) throw new Error("Payout worksheet not found.");
+  const grid = sheetGrid(sheet);
+  const boundary = findUnclaimedColumn(grid[4] ?? []);
+  const plans: { title: string; column: string; requests: Request[] }[] = [];
+  for (let column = 5; column < boundary; column += 1) {
+    const title = payoutCellText(grid[4]?.[column]).trim();
+    if (!title || isPayoutColumnHidden(sheet, column)) continue;
+    const participants = grid
+      .slice(9)
+      .map((row) => row[column])
+      .filter((cell) => {
+        const color =
+          cell?.effectiveFormat?.backgroundColorStyle?.rgbColor ??
+          cell?.effectiveFormat?.backgroundColor ??
+          cell?.userEnteredFormat?.backgroundColorStyle?.rgbColor ??
+          cell?.userEnteredFormat?.backgroundColor;
+        return (
+          cellHasContent(cell) ||
+          (color && !hasFinalShareColor(cell, EMPTY_SHARE_COLOR))
+        );
+      });
+    if (
+      !participants.length ||
+      participants.some((cell) => !hasFinalShareColor(cell, NO_SHARE_COLOR))
+    )
+      continue;
+    const requests = [5, 7].map((row) =>
+      cellUpdate(
+        sheetId,
+        row,
+        column,
+        {
+          userEnteredFormat: { backgroundColor: NO_SHARE_COLOR },
+        },
+        PAYOUT_BACKGROUND_FIELDS,
+      ),
+    );
+    requests.push({
+      updateDimensionProperties: {
+        range: {
+          sheetId,
+          dimension: "COLUMNS",
+          startIndex: column,
+          endIndex: column + 1,
+        },
+        properties: { hiddenByUser: true },
+        fields: "hiddenByUser",
+      },
+    });
+    plans.push({ title, column: payoutColumnLabel(column), requests });
+  }
+  return plans;
+};
+
+/**
+ * Confirms completed run headers are effectively green and optionally that the column is hidden.
+ * @param spreadsheet Fresh worksheet grid and column metadata.
+ * @param worksheet Configured guild worksheet name.
+ * @param column Zero-based run column index.
+ * @param requireHidden Whether to require the column to be hidden.
+ * @throws When the worksheet, header colors, or required hidden state cannot be confirmed.
+ */
+export const assertCompletedPayoutHeaders = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  worksheet: string,
+  column: number,
+  requireHidden = false,
+): void => {
+  const sheet = spreadsheet.sheets?.find(
+    (candidate) => candidate.properties?.title === worksheet,
+  );
+  if (!sheet) throw new Error("Payout worksheet not found.");
+  const grid = sheetGrid(sheet);
+  if (
+    ![5, 7].every((row) =>
+      hasFinalShareColor(grid[row]?.[column], NO_SHARE_COLOR),
+    )
+  ) {
+    throw new Error("Completed run headers are not confirmed green.");
+  }
+  if (requireHidden && !isPayoutColumnHidden(sheet, column)) {
+    throw new Error("The completed run column is not confirmed hidden.");
+  }
+};
+
+/**
+ * Collects yellow run columns and their exact evaluated total for one participant.
+ * @param cells Participant row cells in absolute column order.
+ * @param boundary Zero-based Unclaimed column index, excluded from the scan.
+ * @param row Zero-based participant row index used in validation errors.
+ * @returns Ready run column indices and their summed evaluated values.
+ * @throws When a yellow cell has unsafe formatting or a nonnumeric evaluated value.
+ */
+const releaseReadyRuns = (
+  cells: sheets_v4.Schema$CellData[],
+  boundary: number,
+  row: number,
+) => {
+  const columns: number[] = [];
+  let total = 0;
+  for (let column = 5; column < boundary; column += 1) {
+    const cell = cells[column];
+    if (!hasFinalShareColor(cell, READY_SHARE_COLOR)) continue;
+    const enteredColor =
+      cell?.userEnteredFormat?.backgroundColorStyle?.rgbColor ??
+      cell?.userEnteredFormat?.backgroundColor;
+    if (
+      !hasFinalShareColor(
+        { userEnteredFormat: { backgroundColor: enteredColor } },
+        READY_SHARE_COLOR,
+      )
+    ) {
+      throw new Error(
+        "Ready share color is controlled by formatting and cannot be changed safely.",
+      );
+    }
+    const value = payoutCellAmount(cell);
+    if (value == null) {
+      throw new Error(
+        `Ready share ${payoutColumnLabel(column)}${row + 1} has no evaluated numeric amount; clear its yellow formatting if empty or fix its value.`,
+      );
+    }
+    total += value;
+    columns.push(column);
+  }
+  return { columns, total };
+};
+
+/**
+ * Reads evaluated Combined balances for a release's guild and member.
+ * @param spreadsheet Current payout worksheet and Combined grids.
+ * @param guildId Guild whose Combined column group contains the balances.
+ * @param discordTag Member's Discord tag, with or without a leading @.
+ * @returns Evaluated Share Ready and Distributed balances.
+ * @throws When the member, guild columns, or evaluated balances cannot be verified.
+ */
+export const readPayoutReleaseCombinedBalances = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  guildId: string,
+  discordTag: string,
+): { ready: number; distributed: number } => {
+  const { grid, column } = getCombinedShareReadyColumn(spreadsheet, guildId);
+  const start = (grid[0] ?? []).findIndex(
+    (cell) => payoutCellText(cell).trim() === guildId,
+  );
+  const nextGuild = (grid[0] ?? []).findIndex(
+    (cell, index) => index > start && payoutCellText(cell).trim() !== "",
+  );
+  const end = nextGuild < 0 ? (grid[1] ?? []).length : nextGuild;
+  const distributedColumn = (grid[1] ?? []).findIndex(
+    (cell, index) =>
+      index >= start &&
+      index < end &&
+      payoutCellText(cell).trim().toLowerCase() === "distributed",
+  );
+  const row = identityRows(grid, 0, 2).get(normalizeTag(discordTag));
+  if (row == null || column >= end || distributedColumn < 0)
+    throw new Error(
+      "The selected user's Combined payout row or guild columns could not be located.",
+    );
+  const ready = payoutCellAmount(grid[row]?.[column]);
+  const distributed = payoutCellAmount(grid[row]?.[distributedColumn]);
+  if (ready == null || distributed == null)
+    throw new Error("The Combined payout balances are not evaluated numbers.");
+  return { ready, distributed };
+};
+
+/**
+ * Builds an Unclaimed value and background for the expected remainder.
+ * @param cell Existing Unclaimed cell, if present.
+ * @param unclaimed Evaluated balance before release.
+ * @param remaining Expected balance after release.
+ * @param consolidatedFormula Optional formula referencing newly consolidated run cells.
+ * @returns A white cleared cell or a yellow value/formula cell.
+ */
+const buildUnclaimedReleaseCell = (
+  cell: sheets_v4.Schema$CellData | undefined,
+  unclaimed: number,
+  remaining: number,
+  consolidatedFormula?: string,
+): sheets_v4.Schema$CellData => {
+  if (remaining === 0) {
+    return { userEnteredFormat: { backgroundColor: EMPTY_SHARE_COLOR } };
+  }
+  const previousFormula = cell?.userEnteredValue?.formulaValue;
+  let userEnteredValue: sheets_v4.Schema$ExtendedValue = {
+    numberValue: remaining,
+  };
+  if (consolidatedFormula) {
+    userEnteredValue = { formulaValue: consolidatedFormula };
+  } else if (previousFormula) {
+    const released = unclaimed - remaining;
+    const operand = released < 0 ? "(" + released + ")" : String(released);
+    userEnteredValue = {
+      formulaValue: `=(${previousFormula.slice(1)})-${operand}`,
+    };
+  }
+  return {
+    userEnteredValue,
+    userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+  };
+};
+
+/**
+ * Plans an Unclaimed update only when its value or zero-balance formatting must change.
+ * @param sheetId Worksheet identifier.
+ * @param row Zero-based participant row index.
+ * @param column Zero-based Unclaimed column index.
+ * @param cell Existing Unclaimed cell, if present.
+ * @param balances Previous and expected balances, content state, and optional consolidation formula.
+ * @returns A cell update request, or undefined when no update is needed.
+ * @throws When effective formatting cannot be changed safely.
+ */
+const planUnclaimedRelease = (
+  sheetId: number,
+  row: number,
+  column: number,
+  cell: sheets_v4.Schema$CellData | undefined,
+  balances: {
+    unclaimed: number;
+    remaining: number;
+    hasUnclaimed: boolean;
+    consolidatedFormula?: string;
+  },
+): Request | undefined => {
+  const { unclaimed, remaining, hasUnclaimed, consolidatedFormula } = balances;
+  if (
+    remaining === unclaimed &&
+    !(
+      remaining === 0 &&
+      (hasUnclaimed ||
+        hasFinalShareColor(cell, READY_SHARE_COLOR) ||
+        hasFinalShareColor(cell, NO_SHARE_COLOR))
+    )
+  )
+    return undefined;
+  const actualColor =
+    cell?.effectiveFormat?.backgroundColorStyle?.rgbColor ??
+    cell?.effectiveFormat?.backgroundColor;
+  const enteredColor =
+    cell?.userEnteredFormat?.backgroundColorStyle?.rgbColor ??
+    cell?.userEnteredFormat?.backgroundColor;
+  if (
+    actualColor &&
+    !(enteredColor == null && hasFinalShareColor(cell, EMPTY_SHARE_COLOR)) &&
+    !hasFinalShareColor(
+      { userEnteredFormat: { backgroundColor: enteredColor } },
+      actualColor as typeof READY_SHARE_COLOR,
+    )
+  ) {
+    throw new Error(
+      "Unclaimed color is controlled by formatting and cannot be changed safely.",
+    );
+  }
+  return cellUpdate(
+    sheetId,
+    row,
+    column,
+    buildUnclaimedReleaseCell(cell, unclaimed, remaining, consolidatedFormula),
+    PAYOUT_VALUE_AND_BACKGROUND_FIELDS,
+  );
+};
+
+/**
+ * Selects ready runs and the Unclaimed remainder for a requested release.
+ * @param cells Participant row cells in absolute column order.
+ * @param boundary Zero-based Unclaimed column index.
+ * @param row Zero-based participant row index used in validation errors.
+ * @param unclaimed Evaluated Unclaimed balance before release.
+ * @param amount Whole zeny to release, or all ready and Unclaimed shares.
+ * @returns Run columns to recolor, their total, and the expected Unclaimed remainder.
+ * @throws When the amount, balance, or selected run cells are invalid.
+ */
+const selectReleaseAmounts = (
+  cells: sheets_v4.Schema$CellData[],
+  boundary: number,
+  row: number,
+  unclaimed: number,
+  amount: number | "all",
+): { readyColumns: number[]; readyTotal: number; remaining: number } => {
+  if (amount === "all") {
+    const runs = releaseReadyRuns(cells, boundary, row);
+    return { readyColumns: runs.columns, readyTotal: runs.total, remaining: 0 };
+  }
+  if (!Number.isSafeInteger(amount) || amount === 0) {
+    throw new Error("Amount must be a nonzero whole zeny amount.");
+  }
+  if (unclaimed !== 0) {
+    if (
+      Math.sign(amount) !== Math.sign(unclaimed) ||
+      Math.abs(amount) > Math.abs(unclaimed)
+    ) {
+      throw new Error(
+        "Unclaimed is insufficient to cover the requested amount.",
+      );
+    }
+    return { readyColumns: [], readyTotal: 0, remaining: unclaimed - amount };
+  }
+  const runs = releaseReadyRuns(cells, boundary, row);
+  if (
+    Math.sign(amount) !== Math.sign(runs.total) ||
+    Math.abs(amount) > Math.abs(runs.total)
+  ) {
+    throw new Error(
+      "Ready run shares are insufficient to cover the requested amount.",
+    );
+  }
+  return {
+    readyColumns: runs.columns,
+    readyTotal: runs.total,
+    remaining: runs.total - amount,
+  };
+};
+
+/**
+ * Validates and plans a member's ready-share release without writing to Sheets.
+ * @param spreadsheet Current payout worksheet grid.
+ * @param worksheet Configured guild worksheet name.
+ * @param discordTag Member's Discord tag, with or without a leading @.
+ * @param amount Whole zeny to release, or all ready run and Unclaimed shares.
+ * Numeric releases use nonzero Unclaimed first; when it is zero, ready runs fund the release.
+ * @returns Cell updates, separate recalculation column requests, and exact release balances.
+ * @throws When identities, colors, evaluated balances, or the requested amount are unsafe.
+ */
+export const planPayoutShareRelease = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  worksheet: string,
+  discordTag: string,
+  amount: number | "all",
+): {
+  updates: Request[];
+  insert: Request;
+  remove: Request;
+  released: number;
+  remainingUnclaimed: number;
+} => {
+  const sheet = spreadsheet.sheets?.find(
+    (candidate) => candidate.properties?.title === worksheet,
+  );
+  const sheetId = sheet?.properties?.sheetId;
+  if (!sheet || sheetId == null) throw new Error("Payout worksheet not found.");
+  const grid = sheetGrid(sheet);
+  const boundary = findUnclaimedColumn(grid[4] ?? []);
+  const row = identityRows(grid, 2, 9).get(normalizeTag(discordTag));
+  if (row == null) throw new Error("The selected user has no payout row.");
+  const cells = grid[row] ?? [];
+  const unclaimedCell = cells[boundary];
+  const unclaimedValue = unclaimedCell?.userEnteredValue;
+  const hasUnclaimed = Boolean(
+    unclaimedValue &&
+    Object.values(unclaimedValue).some(
+      (value) => value != null && value !== "",
+    ),
+  );
+  const unclaimed = hasUnclaimed ? payoutCellAmount(unclaimedCell) : 0;
+  if (unclaimed == null)
+    throw new Error("Unclaimed is not an evaluated number.");
+  if (
+    unclaimed !== 0 &&
+    !hasFinalShareColor(unclaimedCell, READY_SHARE_COLOR)
+  ) {
+    throw new Error(
+      "A nonzero Unclaimed balance must be yellow; update it manually.",
+    );
+  }
+  const { readyColumns, readyTotal, remaining } = selectReleaseAmounts(
+    cells,
+    boundary,
+    row,
+    unclaimed,
+    amount,
+  );
+  const updates = readyColumns.map((column) =>
+    cellUpdate(
+      sheetId,
+      row,
+      column,
+      {
+        userEnteredFormat: { backgroundColor: NO_SHARE_COLOR },
+      },
+      PAYOUT_BACKGROUND_FIELDS,
+    ),
+  );
+  let consolidatedFormula: string | undefined;
+  if (amount !== "all" && unclaimed === 0 && remaining !== 0) {
+    const references = readyColumns
+      .map((column) => payoutColumnLabel(column) + String(row + 1))
+      .join("+");
+    const operand = amount < 0 ? "(" + amount + ")" : String(amount);
+    consolidatedFormula = `=(${references})-${operand}`;
+  }
+  const unclaimedUpdate = planUnclaimedRelease(
+    sheetId,
+    row,
+    boundary,
+    unclaimedCell,
+    { unclaimed, remaining, hasUnclaimed, consolidatedFormula },
+  );
+  if (unclaimedUpdate) updates.push(unclaimedUpdate);
+  const range = {
+    sheetId,
+    dimension: "COLUMNS" as const,
+    startIndex: boundary,
+    endIndex: boundary + 1,
+  };
+  return {
+    updates,
+    insert: { insertDimension: { range, inheritFromBefore: true } },
+    remove: { deleteDimension: { range } },
+    released: amount === "all" ? readyTotal + unclaimed : amount,
+    remainingUnclaimed: remaining,
+  };
+};
+
+/**
+ * Verifies the saved Unclaimed value or formula and its expected evaluated remainder.
+ * @param actual Freshly read Unclaimed cell.
+ * @param expected Planned cell update.
+ * @param remainingUnclaimed Expected evaluated remainder.
+ * @throws When the value or formula mismatches, or a formula has not recalculated.
+ */
+const assertReleasedUnclaimed = (
+  actual: sheets_v4.Schema$CellData | undefined,
+  expected: sheets_v4.Schema$CellData,
+  remainingUnclaimed: number,
+): void => {
+  const expectedFormula = expected.userEnteredValue?.formulaValue;
+  if (expectedFormula) {
+    if (actual?.userEnteredValue?.formulaValue !== expectedFormula) {
+      throw new Error("The Unclaimed formula could not be confirmed.");
+    }
+    const actualValue = payoutCellAmount(actual);
+    if (
+      actualValue == null ||
+      Math.abs(actualValue - remainingUnclaimed) > 0.000001
+    ) {
+      throw new PayoutFinalizationAmountsNotReadyError(
+        "The Unclaimed formula has not recalculated to the expected balance.",
+      );
+    }
+    return;
+  }
+  const expectedValue = expected.userEnteredValue?.numberValue;
+  if (
+    expectedValue == null
+      ? Boolean(
+          actual?.userEnteredValue &&
+          Object.keys(actual.userEnteredValue).length,
+        )
+      : payoutCellAmount(actual) !== expectedValue
+  ) {
+    throw new Error("The Unclaimed balance could not be confirmed.");
+  }
+};
+
+/**
+ * Confirms released cells match the planned colors and Unclaimed value or formula.
+ * @param spreadsheet Fresh spreadsheet read after the release writes.
+ * @param worksheet Configured guild worksheet name.
+ * @param updates Cell updates generated by the release planner.
+ * @param remainingUnclaimed Expected evaluated Unclaimed balance after the release.
+ * @throws PayoutFinalizationAmountsNotReadyError when an updated formula has not recalculated;
+ * throws an error for missing worksheets or other mismatched cell values and colors.
+ */
+export const assertPayoutReleaseChanges = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  worksheet: string,
+  updates: Request[],
+  remainingUnclaimed: number,
+): void => {
+  const sheet = spreadsheet.sheets?.find(
+    (candidate) => candidate.properties?.title === worksheet,
+  );
+  if (!sheet) throw new Error("Payout worksheet not found after release.");
+  const grid = sheetGrid(sheet);
+  for (const request of updates) {
+    const update = request.updateCells!;
+    const actual = grid[update.start!.rowIndex!]?.[update.start!.columnIndex!];
+    const expected = update.rows![0]!.values![0]!;
+    const color = expected.userEnteredFormat!.backgroundColor!;
+    if (!hasFinalShareColor(actual, color as typeof READY_SHARE_COLOR)) {
+      throw new Error("A released cell has not acquired its expected color.");
+    }
+    if (update.fields?.includes("userEnteredValue")) {
+      assertReleasedUnclaimed(actual, expected, remainingUnclaimed);
+    }
+  }
+};
+
 const assertNoShareParticipantCellsEmpty = (
   grid: Grid,
   column: number,

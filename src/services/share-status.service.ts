@@ -1,5 +1,6 @@
 import {
   PermissionFlagsBits,
+  MessageFlags,
   escapeMarkdown,
   type ChatInputCommandInteraction,
   type ThreadChannel,
@@ -19,6 +20,7 @@ import {
   finalizePayoutExport,
   PayoutSheetNoWriteAttemptError,
   queuePayoutSheetOperation,
+  readReadyFinalizationPayout,
 } from "./payout-sheet-export.service.js";
 import { withSignupExportHistory } from "./signup-export.service.js";
 import { buildReadyShareStatusEmbed } from "../templates/payout.template.js";
@@ -107,6 +109,7 @@ const makeDirectMessage = (
   thread: ThreadChannel,
   snapshotTitle: string,
   displayName: string,
+  recovery = false,
 ): string => {
   const { runName, date } = getRunLabel(thread, snapshotTitle);
   const invokerName = escapeMarkdown(
@@ -114,7 +117,9 @@ const makeDirectMessage = (
   );
   return [
     `**💰Share Status - ${escapeMarkdown(runName)} - ${date}** - ${escapeMarkdown(displayName)}`,
-    `${invokerName} has set ${thread.url} status to **Ready for Distribution**.`,
+    recovery
+      ? `${invokerName} has sent a notification for ${thread.url}, which is **Ready for Distribution**.`
+      : `${invokerName} has set ${thread.url} status to **Ready for Distribution**.`,
     "Your shares have been added to your total claimable amount.",
   ].join("\n");
 };
@@ -203,6 +208,7 @@ const deliverReadyMessages = async (
           thread,
           snapshotTitle,
           participant.displayName,
+          state.sheets === "manual",
         ),
         embeds: [embed],
         allowedMentions: {
@@ -358,7 +364,7 @@ const buildResultReport = (
     );
   } else if (status === "ready") {
     lines.push(
-      "Google Sheets was not confirmed updated. No participant DMs were sent. The organizer must correct this exact run column manually, then notify participants. Do not retry this status command as a Sheets repair.",
+      "Google Sheets was not confirmed updated. No participant DMs were sent. The organizer must correct this exact run column and verify recalculated balances manually, then use `/sendsharenotification`. Do not retry this status command as a Sheets repair.",
     );
   } else if (status === "done-no-share") {
     lines.push(
@@ -588,6 +594,16 @@ const lockThread = async (
   }
 };
 
+const saveFinalization = (
+  guildId: string,
+  threadId: string,
+  state: SignupExportFinalization,
+): Promise<void> =>
+  withSignupExportHistory(guildId, threadId, async (entry, persist) => {
+    entry.shareFinalization = structuredClone(state);
+    await persist();
+  });
+
 /** Runs authorization, Sheets finalization, participant delivery, reporting, and locking. */
 const finalizeStatus = async (
   interaction: ChatInputCommandInteraction,
@@ -645,11 +661,7 @@ const finalizeStatus = async (
     }),
   );
   const { state, snapshot, participantIds, sheetsNotice } = prepared;
-  const save = (): Promise<void> =>
-    withSignupExportHistory(guildId, thread.id, async (entry, persist) => {
-      entry.shareFinalization = structuredClone(state);
-      await persist();
-    });
+  const save = (): Promise<void> => saveFinalization(guildId, thread.id, state);
   if (state.sheets === "pending") {
     await interaction.editReply({
       content:
@@ -719,18 +731,13 @@ const finalizeStatus = async (
   await save();
 };
 
-/** Serializes each thread's lifecycle, holding shared queues only for Sheets and history.
- * @param interaction Authorized guild interaction in the payout thread.
- * @param status Immutable terminal outcome selected by the organizer.
- * @returns Resolves after saving progress and attempting the public result and thread lock.
- */
-export const finalizeShareStatus = (
+const queueThreadFinalization = (
   interaction: ChatInputCommandInteraction,
-  status: ShareFinalizationStatus,
+  action: () => Promise<void>,
 ): Promise<void> => {
   const key = `${interaction.guildId}:${interaction.channelId ?? interaction.channel?.id}`;
   const previous = finalizationQueues.get(key) ?? Promise.resolve();
-  const operation = previous.then(() => finalizeStatus(interaction, status));
+  const operation = previous.then(action);
   const settled = operation.then(
     () => undefined,
     () => undefined,
@@ -741,3 +748,154 @@ export const finalizeShareStatus = (
   });
   return operation;
 };
+
+/** Serializes and finalizes a payout thread across Sheets and Discord.
+ * @param interaction Authorized guild interaction in the payout thread.
+ * @param status Immutable terminal outcome selected by the organizer.
+ * @returns Resolves after saving progress and attempting the public result and thread lock.
+ * @throws When the thread, authorization, or finalization state is invalid.
+ */
+export const finalizeShareStatus = (
+  interaction: ChatInputCommandInteraction,
+  status: ShareFinalizationStatus,
+): Promise<void> =>
+  queueThreadFinalization(interaction, () =>
+    finalizeStatus(interaction, status),
+  );
+
+/** Recovers the summary and eligible DMs for a locked, completed Ready payout with unconfirmed Sheets state.
+ * The caller must first verify the repaired run and recalculated Combined balances. This operation
+ * reads Sheets without writing, retains its unconfirmed state, and does not repeat saved delivery attempts.
+ * @param interaction Authorized guild interaction in the managed payout thread.
+ * @returns Resolves after publishing the summary, processing eligible DMs, and reporting their outcomes.
+ * @throws When authorization, saved state, thread lock, sheet verification, or summary delivery fails.
+ */
+export const sendShareNotification = (
+  interaction: ChatInputCommandInteraction,
+): Promise<void> =>
+  queueThreadFinalization(interaction, async () => {
+    const guildId = interaction.guildId!;
+    const { thread, starter } = await getSharePost(
+      interaction.guildId,
+      interaction.guild,
+      interaction.channel,
+      interaction.client.user?.id ?? null,
+    );
+    requireBotPermissions(interaction, thread);
+    const prepared = await queuePayoutSheetOperation(() =>
+      withSignupExportHistory(guildId, thread.id, async (entry, save) => {
+        if (
+          !canEditShare(
+            entry.organizerId ?? null,
+            interaction.user.id,
+            interaction.memberPermissions?.has(
+              PermissionFlagsBits.ManageGuild,
+            ) ?? false,
+          )
+        ) {
+          throw new Error(
+            "Only the original organizer or a member with Manage Server permission can send share notifications.",
+          );
+        }
+        const worksheet = validateFinalizationEntry(
+          entry,
+          guildId,
+          starter.content,
+        );
+        const snapshot = entry.sheetsSync!;
+        const state = entry.shareFinalization;
+        if (
+          state?.status !== "ready" ||
+          state.sheets !== "manual" ||
+          !state.completed ||
+          !state.locked ||
+          !thread.locked
+        ) {
+          throw new Error(
+            "This command requires a locked, completed Ready payout with an unconfirmed Sheets update.",
+          );
+        }
+        if (!state.shareAmounts || !state.payoutTotals) {
+          const payout = await readReadyFinalizationPayout(
+            worksheet,
+            snapshot.identifier,
+            guildId,
+            snapshot.members ?? snapshot.syncedMembers ?? [],
+            undefined,
+          );
+          state.shareAmounts = Object.fromEntries(
+            payout.shareAmounts.map(({ userId, ...share }) => [userId, share]),
+          );
+          state.payoutTotals = payout.payoutTotals;
+          await save();
+        }
+        return {
+          state: structuredClone(state),
+          snapshot: structuredClone(snapshot),
+          participantIds: [...(entry.participantUserIds ?? snapshot.userIds)],
+        };
+      }),
+    );
+    const { state, snapshot, participantIds } = prepared;
+    const save = (): Promise<void> =>
+      saveFinalization(guildId, thread.id, state);
+    const members = snapshot.members ?? snapshot.syncedMembers ?? [];
+    const summaryFailure = await publishReport(
+      interaction,
+      thread,
+      state,
+      buildReadyPayoutSummary(state, members),
+      save,
+      "summaryMessages",
+    );
+    if (summaryFailure) throw new Error(summaryFailure);
+    await deliverReadyMessages(
+      interaction,
+      thread,
+      state,
+      participantIds,
+      snapshot.title,
+      members,
+      save,
+    );
+    const interrupted = getInterruptedDmIds(state.dmDeliveries);
+    const failures = Object.entries(state.dmDeliveries ?? {})
+      .filter(([, result]) => result === "failed")
+      .map(([userId]) => `<@${userId}>: DM failed.`);
+    const skipped = Object.values(state.dmDeliveries ?? {}).filter(
+      (result) => result === "skipped",
+    ).length;
+    const negative = Object.values(state.dmDeliveries ?? {}).filter(
+      (result) => result === "skipped-negative-balance",
+    ).length;
+    const report = splitReport(
+      [
+        "Payout summary published; eligible participant notifications processed. Existing delivery attempts were not repeated.",
+        skipped
+          ? `DMs skipped for ${skipped} participant(s) with notifications Off.`
+          : "",
+        negative
+          ? `DMs skipped for ${negative} participant(s) because their share balance was negative.`
+          : "",
+        ...interrupted.map(
+          (userId) =>
+            `<@${userId}>: DM outcome is uncertain; check before notifying again.`,
+        ),
+        ...failures,
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    );
+    await interaction.editReply({
+      content: report[0]!,
+      allowedMentions: { parse: [] },
+    });
+    await report.slice(1).reduce(async (previous, content) => {
+      await previous;
+      await interaction.followUp({
+        content,
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+    }, Promise.resolve());
+  });
