@@ -57,6 +57,9 @@ describe("release share command", () => {
       ["user", true],
       ["amount", true],
     ]);
+    expect(options[1]!.description).toBe(
+      "Nonzero whole zeny amount, including negatives, or all",
+    );
   });
   it("rejects unauthorized users before writing", async () => {
     const request = interaction();

@@ -31,7 +31,9 @@ export const releaseShareCommand: Command = {
     .addStringOption((option) =>
       option
         .setName("amount")
-        .setDescription("Amount to release, or all")
+        .setDescription(
+          "Nonzero whole zeny amount, including negatives, or all",
+        )
         .setRequired(true),
     ) as SlashCommandBuilder,
   guildIds: PAYOUT_GUILD_IDS,
