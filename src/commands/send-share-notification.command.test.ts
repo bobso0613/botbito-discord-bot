@@ -53,4 +53,20 @@ describe("/sendsharenotification", () => {
     expect(interaction.deferReply).toHaveBeenCalledWith();
     expect(sendShareNotification).toHaveBeenCalledWith(interaction);
   });
+
+  it("suppresses mentions when recovery rejects with a non-Error value", async () => {
+    sendShareNotification.mockRejectedValueOnce("service unavailable");
+    const interaction = {
+      deferReply: jest.fn(async () => undefined),
+      editReply: jest.fn(async () => undefined),
+      options: { getBoolean: jest.fn(() => true) },
+    };
+
+    await sendShareNotificationCommand.execute(interaction as never);
+
+    expect(interaction.editReply).toHaveBeenCalledWith({
+      content: "Could not send share notifications: service unavailable",
+      allowedMentions: { parse: [] },
+    });
+  });
 });
