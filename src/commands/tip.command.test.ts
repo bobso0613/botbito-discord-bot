@@ -278,7 +278,8 @@ describe("tip command", () => {
     );
   });
   test.each([
-    "Unclaimed is insufficient",
+    "Unclaimed is insufficient to cover the requested amount. Current Unclaimed balance: `1,500 z`.",
+    "Insufficient claimable shares: your requested tip exceeds your balance of `1,800 z`.",
     "The recipient has no payout row",
     "Inspect worksheet Secret and ledger entry tip1",
   ])("keeps deferred public transfer failures private: %s", async (detail) => {
@@ -330,6 +331,11 @@ describe("tip command", () => {
   test("rejects self tipping", async () => {
     const command = interaction("give", user("1"));
     await tipCommand.execute(command as never);
+    expect(command.reply).toHaveBeenCalledWith({
+      content: "You cannot tip yourself.",
+      flags: MessageFlags.Ephemeral,
+    });
+    expect(command.deferReply).not.toHaveBeenCalled();
     expect(giveTip).not.toHaveBeenCalled();
   });
   test("paginates by 15 records, restricts controls and disables on expiry", async () => {
