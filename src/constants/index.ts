@@ -662,7 +662,7 @@ export const COMMAND_GUIDE: ReadonlyArray<{
     name: "/sendsharenotification",
     summary: "Send missed Ready notifications.",
     description:
-      "In a locked, completed Ready payout thread with an unconfirmed Sheets update, the original organizer or a member with Manage Server can send the missed payout breakdown and eligible participant DMs. First manually correct and verify the exact run column and recalculated Combined balances, then set verified to True. The bot reads and checks yellow cells and evaluated amounts without writing to Sheets. Notification preferences and negative-balance skips apply; sent, failed, and uncertain attempts are not repeated. Requires Manage Threads and Send Messages in Threads.",
+      "In a locked, completed Ready payout thread with an unconfirmed Sheets update, the original organizer or a member with Manage Server can send the missed payout breakdown and eligible participant DMs. First manually correct and verify the exact run column and recalculated Combined balances, then set verified to True. The bot reads and checks yellow cells and evaluated amounts without writing to Sheets. The command response is public. Notification preferences and negative-balance skips apply; sent, failed, and uncertain attempts are not repeated. Requires Manage Threads and Send Messages in Threads.",
     emoji: "🔔",
     parameters: [
       {

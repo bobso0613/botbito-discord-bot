@@ -58,6 +58,7 @@ describe("help command", () => {
         "locked, completed Ready payout thread",
         "manually correct and verify",
         "without writing to Sheets",
+        "command response is public",
         "Notification preferences and negative-balance skips",
         "**verified** (required)",
       ],

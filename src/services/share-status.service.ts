@@ -1,6 +1,5 @@
 import {
   PermissionFlagsBits,
-  MessageFlags,
   escapeMarkdown,
   type ChatInputCommandInteraction,
   type ThreadChannel,
@@ -894,7 +893,6 @@ export const sendShareNotification = (
       await previous;
       await interaction.followUp({
         content,
-        flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] },
       });
     }, Promise.resolve());

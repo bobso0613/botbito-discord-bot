@@ -1,9 +1,5 @@
 import { describe, expect, it, jest } from "@jest/globals";
-import {
-  ApplicationIntegrationType,
-  InteractionContextType,
-  MessageFlags,
-} from "discord.js";
+import { ApplicationIntegrationType, InteractionContextType } from "discord.js";
 
 const sendShareNotification = jest
   .fn<() => Promise<void>>()
@@ -37,9 +33,7 @@ describe("/sendsharenotification", () => {
       options: { getBoolean: jest.fn(() => false) },
     };
     await sendShareNotificationCommand.execute(interaction as never);
-    expect(interaction.deferReply).toHaveBeenCalledWith({
-      flags: MessageFlags.Ephemeral,
-    });
+    expect(interaction.deferReply).toHaveBeenCalledWith();
     expect(interaction.editReply).toHaveBeenCalledWith(
       expect.objectContaining({
         content: expect.stringContaining("set verified to True"),
@@ -56,6 +50,23 @@ describe("/sendsharenotification", () => {
       options: { getBoolean: jest.fn(() => true) },
     };
     await sendShareNotificationCommand.execute(interaction as never);
+    expect(interaction.deferReply).toHaveBeenCalledWith();
     expect(sendShareNotification).toHaveBeenCalledWith(interaction);
+  });
+
+  it("suppresses mentions when recovery rejects with a non-Error value", async () => {
+    sendShareNotification.mockRejectedValueOnce("service unavailable");
+    const interaction = {
+      deferReply: jest.fn(async () => undefined),
+      editReply: jest.fn(async () => undefined),
+      options: { getBoolean: jest.fn(() => true) },
+    };
+
+    await sendShareNotificationCommand.execute(interaction as never);
+
+    expect(interaction.editReply).toHaveBeenCalledWith({
+      content: "Could not send share notifications: service unavailable",
+      allowedMentions: { parse: [] },
+    });
   });
 });

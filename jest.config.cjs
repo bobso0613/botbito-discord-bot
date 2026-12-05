@@ -22,6 +22,7 @@ module.exports = {
     "src/commands/payout-summary.command.ts",
     "src/commands/payout-thread.command.ts",
     "src/commands/remove-export.command.ts",
+    "src/commands/send-share-notification.command.ts",
     "src/commands/stats.command.ts",
     "src/commands/share-status.command.ts",
     "src/services/google-sheets.service.ts",
