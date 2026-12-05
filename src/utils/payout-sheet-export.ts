@@ -2561,6 +2561,44 @@ const releaseReadyRuns = (
 };
 
 /**
+ * Reads the worksheet's complete claimable amount from yellow runs and Unclaimed.
+ * @param spreadsheet Current guild worksheet grid with evaluated share values.
+ * @param worksheet Configured guild worksheet name.
+ * @param discordTag Member tag used to locate the payout row.
+ * @returns Evaluated claimable total, including ready runs not consolidated by a tip.
+ * @throws When the member, boundary, values or Unclaimed formatting cannot be verified.
+ */
+export const readPayoutWorksheetClaimable = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  worksheet: string,
+  discordTag: string,
+): number => {
+  const sheet = spreadsheet.sheets?.find(
+    (candidate) => candidate.properties?.title === worksheet,
+  );
+  if (!sheet) throw new Error("Payout worksheet not found.");
+  const grid = sheetGrid(sheet);
+  const boundary = findUnclaimedColumn(grid[4] ?? []);
+  const row = identityRows(grid, 2, 9).get(normalizeTag(discordTag));
+  if (row == null) throw new Error("The selected user has no payout row.");
+  const cells = grid[row] ?? [];
+  const cell = cells[boundary];
+  const hasValue = Object.values(cell?.userEnteredValue ?? {}).some(
+    (value) => value != null && value !== "",
+  );
+  const unclaimed = hasValue ? payoutCellAmount(cell) : 0;
+  if (
+    unclaimed == null ||
+    (unclaimed !== 0 && !hasFinalShareColor(cell, READY_SHARE_COLOR))
+  )
+    throw new Error("Unclaimed is not a verified claimable number.");
+  const total = releaseReadyRuns(cells, boundary, row).total + unclaimed;
+  if (!Number.isFinite(total) || Math.abs(total) > Number.MAX_SAFE_INTEGER)
+    throw new Error("The claimable balance is not a safe number.");
+  return total;
+};
+
+/**
  * Reads evaluated Combined balances for a release's guild and member.
  * @param spreadsheet Current payout worksheet and Combined grids.
  * @param guildId Guild whose Combined column group contains the balances.
@@ -2660,6 +2698,7 @@ const planUnclaimedRelease = (
   const { unclaimed, remaining, hasUnclaimed, consolidatedFormula } = balances;
   if (
     remaining === unclaimed &&
+    !consolidatedFormula &&
     !(
       remaining === 0 &&
       (hasUnclaimed ||
@@ -2844,6 +2883,98 @@ export const planPayoutShareRelease = (
     released: amount === "all" ? readyTotal + unclaimed : amount,
     remainingUnclaimed: remaining,
   };
+};
+
+/**
+ * Plans sender deduction and recipient consolidation without changing the spreadsheet.
+ * @param spreadsheet Current guild worksheet grid with evaluated share amounts and colors.
+ * @param worksheet Configured guild worksheet name containing both payout identities.
+ * @param fromTag Sender's Discord tag, matched case-insensitively with or without a leading @.
+ * @param toTag Recipient's Discord tag, matched using the same identity rules.
+ * @param amount Positive whole zeny to transfer from the sender's available shares.
+ * @returns Sender release plan, recipient cell updates and expected recipient Unclaimed balance.
+ * @throws For self-tips, invalid amounts, missing identities, insufficient sender shares,
+ * unsafe formatting, unevaluated amounts or an unsafe recipient balance.
+ * Pending runs remain untouched; only ready recipient runs are consolidated into Unclaimed.
+ */
+export const planPayoutTip = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  worksheet: string,
+  fromTag: string,
+  toTag: string,
+  amount: number,
+): {
+  sender: ReturnType<typeof planPayoutShareRelease>;
+  recipientUpdates: Request[];
+  recipientUnclaimed: number;
+} => {
+  if (!Number.isSafeInteger(amount) || amount <= 0)
+    throw new Error("Tip amount must be a positive whole zeny amount.");
+  if (normalizeTag(fromTag) === normalizeTag(toTag))
+    throw new Error("You cannot tip yourself.");
+  const sender = planPayoutShareRelease(
+    spreadsheet,
+    worksheet,
+    fromTag,
+    amount,
+  );
+  const sheet = spreadsheet.sheets!.find(
+    (candidate) => candidate.properties?.title === worksheet,
+  )!;
+  const grid = sheetGrid(sheet);
+  const boundary = findUnclaimedColumn(grid[4] ?? []);
+  const row = identityRows(grid, 2, 9).get(normalizeTag(toTag));
+  if (row == null) throw new Error("The recipient has no payout row.");
+  const cells = grid[row] ?? [];
+  const cell = cells[boundary];
+  const hasUnclaimed = Object.values(cell?.userEnteredValue ?? {}).some(
+    (value) => value != null && value !== "",
+  );
+  const unclaimed = hasUnclaimed ? payoutCellAmount(cell) : 0;
+  if (unclaimed == null)
+    throw new Error("Recipient Unclaimed is not an evaluated number.");
+  if (unclaimed !== 0 && !hasFinalShareColor(cell, READY_SHARE_COLOR))
+    throw new Error("Recipient Unclaimed must be yellow.");
+  const runs = releaseReadyRuns(cells, boundary, row);
+  const remaining = unclaimed + runs.total + amount;
+  if (
+    !Number.isFinite(remaining) ||
+    Math.abs(remaining) > Number.MAX_SAFE_INTEGER
+  )
+    throw new Error("Recipient balance is too large.");
+  const recipientUpdates = runs.columns.map((column) =>
+    cellUpdate(
+      sheet.properties!.sheetId!,
+      row,
+      column,
+      {
+        userEnteredFormat: { backgroundColor: NO_SHARE_COLOR },
+      },
+      PAYOUT_BACKGROUND_FIELDS,
+    ),
+  );
+  const previousFormula = cell?.userEnteredValue?.formulaValue;
+  const terms = [
+    previousFormula ? `(${previousFormula.slice(1)})` : String(unclaimed),
+    ...runs.columns.map(
+      (column) => payoutColumnLabel(column) + String(row + 1),
+    ),
+    String(amount),
+  ];
+  const update = planUnclaimedRelease(
+    sheet.properties!.sheetId!,
+    row,
+    boundary,
+    cell,
+    {
+      unclaimed,
+      remaining,
+      hasUnclaimed,
+      consolidatedFormula: `=${terms.join("+")}`,
+    },
+  );
+  if (update) recipientUpdates.push(update);
+  return { sender, recipientUpdates, recipientUnclaimed: remaining };
 };
 
 /**

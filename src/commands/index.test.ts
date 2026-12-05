@@ -12,6 +12,7 @@ describe("command registry", () => {
         "removeexport",
         "set",
         "payout",
+        "tip",
         "payoutsummary",
         "stats",
         "guildsched",

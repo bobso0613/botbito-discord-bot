@@ -115,12 +115,13 @@ const withSignupExportHistory = async <Result>(
 jest.unstable_mockModule("./signup-export.service.js", () => ({
   withSignupExportHistory,
 }));
+const discordSettings = {
+  payoutWorksheets: { guild: "Payout Sheet" },
+  payoutToPingId: "contact-id",
+  payoutToPingTag: "contact-tag",
+};
 jest.unstable_mockModule("../config/discord-settings.js", () => ({
-  DISCORD_SETTINGS: {
-    payoutWorksheets: { guild: "Payout Sheet" },
-    payoutToPingId: "contact-id",
-    payoutToPingTag: "contact-tag",
-  },
+  DISCORD_SETTINGS: discordSettings,
 }));
 
 const getUserNotificationSettings = jest.fn(
@@ -540,15 +541,22 @@ describe("share status service", () => {
         toJSON: () => { fields: Array<{ name: string; value: string }> };
       }>;
     };
-    expect(sentOptions.embeds[0]?.toJSON().fields).toEqual([
-      { name: "This run", value: "`100,000 z`", inline: false },
-      { name: "Total unclaimed", value: "`250,000 z`", inline: false },
-      {
-        name: "How to claim",
-        value: expect.stringContaining("Please type `/payout` in Actual Guild"),
-        inline: false,
-      },
-    ]);
+    expect(sentOptions.embeds[0]?.toJSON()).toMatchObject({
+      fields: [
+        { name: "This run", value: "`100,000 z`", inline: false },
+        { name: "Total unclaimed", value: "`250,000 z`", inline: false },
+        {
+          name: "\u200b",
+          value: `Message @${discordSettings.payoutToPingTag} (<@${discordSettings.payoutToPingId}>) to claim`,
+          inline: false,
+        },
+        {
+          name: "Command to check balance",
+          value: "`/payout`",
+          inline: false,
+        },
+      ],
+    });
     expect(save.mock.invocationCallOrder[0]).toBeLessThan(
       finalizePayoutExport.mock.invocationCallOrder[0]!,
     );
