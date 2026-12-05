@@ -37,7 +37,12 @@ const writePayoutSpreadsheet =
   >();
 const getPayoutDetails =
   jest.fn<(lookup: PayoutLookup) => Promise<PayoutDetails>>();
-jest.unstable_mockModule("./payout.service.js", () => ({ getPayoutDetails }));
+const getVerifiedClaimablePayout =
+  jest.fn<(lookup: PayoutLookup, expected: number) => Promise<number | null>>();
+jest.unstable_mockModule("./payout.service.js", () => ({
+  getPayoutDetails,
+  getVerifiedClaimablePayout,
+}));
 jest.unstable_mockModule("./google-sheets.service.js", () => ({
   readPayoutSpreadsheet,
   writePayoutSpreadsheet,
@@ -68,6 +73,7 @@ const {
   queuePayoutSheetOperation,
   releasePayoutShares,
   transferPayoutTip,
+  getTipClaimableBalance,
   hideCompletedPayoutColumns,
   syncPayoutExport,
 } = await import("./payout-sheet-export.service.js");
@@ -231,6 +237,9 @@ describe("payout Sheets synchronization", () => {
     readPayoutSpreadsheet.mockResolvedValue(grid());
     writePayoutSpreadsheet.mockResolvedValue();
     save.mockResolvedValue();
+    getVerifiedClaimablePayout
+      .mockReset()
+      .mockImplementation(async (_lookup, expected) => expected);
   });
 
   const tipGrid = () => {
@@ -241,6 +250,24 @@ describe("payout Sheets synchronization", () => {
     };
     rows[10]!.values![2] = { userEnteredValue: { stringValue: "@bob" } };
     return before;
+  };
+  const tipAfterGrid = () => {
+    const after = tipGrid();
+    const rows = after.sheets![0]!.data![0]!.rowData!;
+    rows[9]!.values![6]!.userEnteredFormat = {
+      backgroundColor: NO_SHARE_COLOR,
+    };
+    rows[9]!.values![7] = {
+      userEnteredValue: { formulaValue: "=(G10)-100" },
+      effectiveValue: { numberValue: 99_900 },
+      userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+    };
+    rows[10]!.values![7] = {
+      userEnteredValue: { formulaValue: "=0+100" },
+      effectiveValue: { numberValue: 100 },
+      userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+    };
+    return after;
   };
   it("writes both tip balances and its ledger identifier atomically, then verifies both rows", async () => {
     const before = tipGrid();
@@ -265,7 +292,7 @@ describe("payout Sheets synchronization", () => {
     const persist = jest
       .fn<(status: string) => Promise<void>>()
       .mockResolvedValue();
-    await transferPayoutTip(
+    const balances = await transferPayoutTip(
       "499171225046876170",
       "alice",
       "bob",
@@ -286,6 +313,146 @@ describe("payout Sheets synchronization", () => {
       writePayoutSpreadsheet.mock.invocationCallOrder[0]!,
     );
     expect(readPayoutSpreadsheet).toHaveBeenCalledTimes(3);
+    expect(balances).toEqual({ fromUser: 99_900, toUser: 100 });
+    expect(getVerifiedClaimablePayout).toHaveBeenCalledWith(
+      { guildId: "499171225046876170", discordTag: "alice" },
+      99_900,
+    );
+    expect(getVerifiedClaimablePayout).toHaveBeenCalledWith(
+      { guildId: "499171225046876170", discordTag: "bob" },
+      100,
+    );
+    expect(writePayoutSpreadsheet.mock.calls.at(-1)![0]).toEqual([
+      {
+        deleteDeveloperMetadata: {
+          dataFilter: {
+            developerMetadataLookup: {
+              metadataKey: "botbito-tip-id",
+              metadataValue: "tip1",
+              visibility: "DOCUMENT",
+            },
+          },
+        },
+      },
+    ]);
+    expect(
+      writePayoutSpreadsheet.mock.invocationCallOrder.at(-1),
+    ).toBeGreaterThan(persist.mock.invocationCallOrder[1]!);
+  });
+  it("retries one explicitly rate-limited tip batch without repeating ledger intent", async () => {
+    readPayoutSpreadsheet
+      .mockResolvedValueOnce(tipGrid())
+      .mockResolvedValue(tipAfterGrid());
+    writePayoutSpreadsheet.mockRejectedValueOnce(
+      Object.assign(new Error("rate limited"), { code: 429 }),
+    );
+    const persist = jest
+      .fn<(status: string) => Promise<void>>()
+      .mockResolvedValue();
+    await expect(
+      transferPayoutTip(
+        "499171225046876170",
+        "alice",
+        "bob",
+        100,
+        "tip1",
+        persist,
+      ),
+    ).resolves.toEqual({ fromUser: 99_900, toUser: 100 });
+    expect(writePayoutSpreadsheet.mock.calls[0]![0]).toEqual(
+      writePayoutSpreadsheet.mock.calls[1]![0],
+    );
+    expect(persist.mock.calls).toEqual([["pending"], ["confirmed"]]);
+  });
+  it("keeps a tip confirmed when Combined cannot converge", async () => {
+    readPayoutSpreadsheet
+      .mockResolvedValueOnce(tipGrid())
+      .mockResolvedValue(tipAfterGrid());
+    getVerifiedClaimablePayout.mockResolvedValue(null);
+    const persist = jest
+      .fn<(status: string) => Promise<void>>()
+      .mockResolvedValue();
+    await expect(
+      transferPayoutTip(
+        "499171225046876170",
+        "alice",
+        "bob",
+        100,
+        "tip1",
+        persist,
+      ),
+    ).resolves.toEqual({ fromUser: null, toUser: null });
+    expect(persist.mock.calls).toEqual([["pending"], ["confirmed"]]);
+    await expect(
+      queuePayoutSheetOperation(async () => "available"),
+    ).resolves.toBe("available");
+  });
+  it("does not invalidate a confirmed tip when its metadata cleanup fails", async () => {
+    readPayoutSpreadsheet
+      .mockResolvedValueOnce(tipGrid())
+      .mockResolvedValue(tipAfterGrid());
+    writePayoutSpreadsheet
+      .mockResolvedValueOnce()
+      .mockResolvedValueOnce()
+      .mockResolvedValueOnce()
+      .mockResolvedValueOnce()
+      .mockRejectedValueOnce(new Error("cleanup denied"));
+    const persist = jest
+      .fn<(status: string) => Promise<void>>()
+      .mockResolvedValue();
+    await expect(
+      transferPayoutTip(
+        "499171225046876170",
+        "alice",
+        "bob",
+        100,
+        "tip1",
+        persist,
+      ),
+    ).resolves.toEqual({ fromUser: 99_900, toUser: 100 });
+    expect(persist.mock.calls).toEqual([["pending"], ["confirmed"]]);
+  });
+  it("keeps the tip marker when confirmed ledger persistence fails", async () => {
+    readPayoutSpreadsheet
+      .mockResolvedValueOnce(tipGrid())
+      .mockResolvedValue(tipAfterGrid());
+    const persist = jest
+      .fn<(status: string) => Promise<void>>()
+      .mockResolvedValue()
+      .mockResolvedValueOnce()
+      .mockRejectedValueOnce(new Error("disk full"));
+    await expect(
+      transferPayoutTip(
+        "499171225046876170",
+        "alice",
+        "bob",
+        100,
+        "tip1",
+        persist,
+      ),
+    ).rejects.toThrow("Do not retry");
+    expect(persist.mock.calls).toEqual([
+      ["pending"],
+      ["confirmed"],
+      ["uncertain"],
+    ]);
+    expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(3);
+  });
+  it("verifies tip-show balances against the worksheet and returns Unavailable for missing rows", async () => {
+    readPayoutSpreadsheet.mockResolvedValue(tipGrid());
+    await expect(
+      getTipClaimableBalance("499171225046876170", "alice"),
+    ).resolves.toBe(100_000);
+    await expect(
+      getTipClaimableBalance("499171225046876170", "missing"),
+    ).resolves.toBeNull();
+    await expect(
+      getTipClaimableBalance("unmapped", "alice"),
+    ).resolves.toBeNull();
+    readPayoutSpreadsheet.mockRejectedValueOnce(new Error("unavailable"));
+    await expect(
+      getTipClaimableBalance("499171225046876170", "alice"),
+    ).resolves.toBeNull();
   });
   it("does not attempt tip writes if durable pending persistence fails", async () => {
     readPayoutSpreadsheet.mockResolvedValue(tipGrid());

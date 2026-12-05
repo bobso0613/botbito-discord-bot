@@ -4,6 +4,12 @@ export const TIP_PAGE_SIZE = 15;
 /** Lifetime of the invoker's tip pagination controls, in milliseconds. */
 export const TIP_PAGE_TIMEOUT_MS = 120_000;
 
+/** Maximum Combined reads while waiting for a verified worksheet balance. */
+export const TIP_BALANCE_READ_ATTEMPTS = 8;
+
+/** Delay between Combined recalculation checks, in milliseconds. */
+export const TIP_BALANCE_READ_INTERVAL_MS = 2000;
+
 /** Spreadsheet metadata key linking an atomic transfer to its durable ledger entry. */
 export const TIP_METADATA_KEY = "botbito-tip-id";
 

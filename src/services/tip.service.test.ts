@@ -35,10 +35,12 @@ const transferPayoutTip = jest.fn(
   ) => {
     await persist("pending");
     await persist(outcome);
+    return { fromUser: 500, toUser: 600 };
   },
 );
 jest.unstable_mockModule("./payout-sheet-export.service.js", () => ({
   transferPayoutTip,
+  getTipClaimableBalance: jest.fn(),
 }));
 const { giveTip, readTipLedger, selectTips } = await import("./tip.service.js");
 const user = (id: string): TipUser => ({

@@ -1,14 +1,10 @@
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 import { MessageFlags } from "discord.js";
-import type { TipRecord } from "../types/tip.js";
-import type { PayoutDetails, PayoutLookup } from "../types/payout.js";
+import type { TipBalances, TipRecord } from "../types/tip.js";
 
-const getPayoutDetails =
-  jest.fn<(lookup: PayoutLookup) => Promise<PayoutDetails>>();
-jest.unstable_mockModule("../services/payout.service.js", () => ({
-  getPayoutDetails,
-}));
-const giveTip = jest.fn<(...args: unknown[]) => Promise<void>>();
+const getTipClaimableBalance =
+  jest.fn<(guildId: string, discordTag: string) => Promise<number | null>>();
+const giveTip = jest.fn<(...args: unknown[]) => Promise<TipBalances>>();
 const readTipLedger = jest.fn<() => Promise<TipRecord[]>>();
 const selectTips = jest.fn<
   (records: TipRecord[], ...args: unknown[]) => TipRecord[]
@@ -19,6 +15,7 @@ jest.unstable_mockModule("../config/discord-settings.js", () => ({
 }));
 jest.unstable_mockModule("../services/tip.service.js", () => ({
   giveTip,
+  getTipClaimableBalance,
   readTipLedger,
   selectTips,
 }));
@@ -90,20 +87,20 @@ const interaction = (
       .fn<(...args: unknown[]) => Promise<typeof message>>()
       .mockResolvedValue(message),
     deferred: true,
+    ephemeral: privateReply,
+    deleteReply: jest.fn<() => Promise<void>>().mockResolvedValue(),
+    followUp: jest
+      .fn<(...args: unknown[]) => Promise<void>>()
+      .mockResolvedValue(),
     collector,
     message,
   };
 };
 beforeEach(() => {
   jest.clearAllMocks();
-  giveTip.mockResolvedValue();
+  giveTip.mockResolvedValue({ fromUser: 500, toUser: 500 });
   readTipLedger.mockResolvedValue([]);
-  getPayoutDetails.mockResolvedValue({
-    pending: 0,
-    shareReady: 500,
-    distributed: 0,
-    currency: "z",
-  });
+  getTipClaimableBalance.mockResolvedValue(500);
 });
 describe("tip command", () => {
   test("registers give required options before privacy and optional show options", () => {
@@ -179,19 +176,7 @@ describe("tip command", () => {
   test("private giving transfers first then DMs recipient", async () => {
     const recipient = user("2");
     const command = interaction("give", recipient, true, "1,000");
-    getPayoutDetails
-      .mockResolvedValueOnce({
-        pending: 0,
-        shareReady: 400,
-        distributed: 0,
-        currency: "z",
-      })
-      .mockResolvedValueOnce({
-        pending: 0,
-        shareReady: 700,
-        distributed: 0,
-        currency: "z",
-      });
+    giveTip.mockResolvedValueOnce({ fromUser: 400, toUser: 700 });
     await tipCommand.execute(command as never);
     expect(command.deferReply).toHaveBeenCalledWith({
       flags: MessageFlags.Ephemeral,
@@ -229,12 +214,7 @@ describe("tip command", () => {
     );
   });
   test("shows both new balances after the transfer is confirmed", async () => {
-    getPayoutDetails.mockImplementation(async ({ discordTag }) => ({
-      pending: 0,
-      distributed: 0,
-      currency: "z",
-      shareReady: discordTag === "user1" ? 400 : 700,
-    }));
+    giveTip.mockResolvedValueOnce({ fromUser: 400, toUser: 700 });
     const command = interaction("give", user("2"));
     await tipCommand.execute(command as never);
     expect(command.editReply).toHaveBeenCalledWith(
@@ -244,12 +224,10 @@ describe("tip command", () => {
         ),
       }),
     );
-    expect(getPayoutDetails.mock.invocationCallOrder[0]).toBeGreaterThan(
-      giveTip.mock.invocationCallOrder[0]!,
-    );
+    expect(getTipClaimableBalance).not.toHaveBeenCalled();
   });
   test("balance lookup failures do not undo a successful tip or suppress the private recipient DM", async () => {
-    getPayoutDetails.mockRejectedValueOnce(new Error("sheet unavailable"));
+    giveTip.mockResolvedValueOnce({ fromUser: null, toUser: 500 });
     const recipient = user("2");
     const command = interaction("give", recipient, true);
     await tipCommand.execute(command as never);
@@ -266,10 +244,7 @@ describe("tip command", () => {
   test("show includes the selected user's claimable balance, including an empty ledger", async () => {
     const command = interaction("show", user("2"));
     await tipCommand.execute(command as never);
-    expect(getPayoutDetails).toHaveBeenCalledWith({
-      guildId: "123",
-      discordTag: "user2",
-    });
+    expect(getTipClaimableBalance).toHaveBeenCalledWith("123", "user2");
     const payload = command.editReply.mock.calls[0]![0] as {
       embeds: Array<{
         data: { fields: Array<{ name: string; value: string }> };
@@ -301,6 +276,47 @@ describe("tip command", () => {
     expect(command.editReply).toHaveBeenCalledWith(
       expect.objectContaining({ content: "insufficient" }),
     );
+  });
+  test.each([
+    "Unclaimed is insufficient",
+    "The recipient has no payout row",
+    "Inspect worksheet Secret and ledger entry tip1",
+  ])("keeps deferred public transfer failures private: %s", async (detail) => {
+    giveTip.mockRejectedValueOnce(new Error(detail));
+    const command = interaction("give", user("2"));
+    await tipCommand.execute(command as never);
+    expect(command.editReply).not.toHaveBeenCalled();
+    expect(command.deleteReply).toHaveBeenCalledTimes(1);
+    expect(command.followUp).toHaveBeenCalledWith({
+      content: detail,
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+  });
+  test("rejects missing guild members before publicly deferring or transferring", async () => {
+    const command = interaction("give", user("2"));
+    command.guild.members.fetch
+      .mockResolvedValueOnce({ displayName: "Sender" })
+      .mockRejectedValueOnce(new Error("Unknown member"));
+    await tipCommand.execute(command as never);
+    expect(command.reply).toHaveBeenCalledWith(
+      expect.objectContaining({ flags: MessageFlags.Ephemeral }),
+    );
+    expect(command.deferReply).not.toHaveBeenCalled();
+    expect(giveTip).not.toHaveBeenCalled();
+  });
+  test("still sends recovery details privately if removing the public acknowledgment fails", async () => {
+    giveTip.mockRejectedValueOnce(new Error("Private recovery details"));
+    const command = interaction("give", user("2"));
+    command.deleteReply.mockRejectedValueOnce(new Error("Unknown message"));
+    await tipCommand.execute(command as never);
+    expect(command.followUp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: "Private recovery details",
+        flags: MessageFlags.Ephemeral,
+      }),
+    );
+    expect(command.editReply).not.toHaveBeenCalled();
   });
   test.each(["0", "-1", "1.5", "all", "NaN", "1,00"])(
     "rejects invalid amount %s before transfer",

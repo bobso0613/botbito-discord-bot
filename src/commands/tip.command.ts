@@ -12,8 +12,12 @@ import {
   TIP_PAGE_TIMEOUT_MS,
   tipFilterChoices,
 } from "../constants/tip.js";
-import { giveTip, readTipLedger, selectTips } from "../services/tip.service.js";
-import { getPayoutDetails } from "../services/payout.service.js";
+import {
+  giveTip,
+  getTipClaimableBalance,
+  readTipLedger,
+  selectTips,
+} from "../services/tip.service.js";
 import {
   buildTipConfirmationMessage,
   buildTipPage,
@@ -45,25 +49,6 @@ const snapshotUser = async (
     globalName: user.globalName,
     displayName: member.displayName,
   };
-};
-
-/**
- * Reads the same claimable balance as payout without invalidating a confirmed tip on failure.
- * @param guildId Guild whose Combined payout columns should be read.
- * @param discordTag Current Discord tag of the selected member.
- * @returns Share Ready balance, or null when the sheet lookup fails.
- */
-const readTipClaimableBalance = async (
-  guildId: string,
-  discordTag: string,
-): Promise<number | null> => {
-  try {
-    const details = await getPayoutDetails({ guildId, discordTag });
-    return details.shareReady;
-  } catch (error) {
-    logger.warn("Could not read tip claimable balance:", error);
-    return null;
-  }
 };
 
 /**
@@ -106,7 +91,7 @@ const showTips = async (
           userAvatarUrl: user.displayAvatarURL(),
         };
   let page = 0;
-  const claimable = await readTipClaimableBalance(
+  const claimable = await getTipClaimableBalance(
     interaction.guildId!,
     user.tag,
   );
@@ -202,19 +187,30 @@ const sendTip = async (
     });
     return;
   }
+  const members = await Promise.all([
+    snapshotUser(interaction, interaction.user),
+    snapshotUser(interaction, user),
+  ]).catch(() => null);
+  if (!members) {
+    await interaction.reply({
+      content:
+        "Both the sender and recipient must be accessible members of this server.",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  const [fromUser, toUser] = members;
   const isPrivate = interaction.options.getBoolean("sendprivately") ?? false;
   await interaction.deferReply(
     isPrivate ? { flags: MessageFlags.Ephemeral } : {},
   );
-  const [fromUser, toUser] = await Promise.all([
-    snapshotUser(interaction, interaction.user),
-    snapshotUser(interaction, user),
-  ]);
-  await giveTip(interaction.guildId!, interaction.id, fromUser, toUser, amount);
-  const [senderBalance, recipientBalance] = await Promise.all([
-    readTipClaimableBalance(interaction.guildId!, fromUser.discordTag),
-    readTipClaimableBalance(interaction.guildId!, toUser.discordTag),
-  ]);
+  const balances = await giveTip(
+    interaction.guildId!,
+    interaction.id,
+    fromUser,
+    toUser,
+    amount,
+  );
   let dmFailed = false;
   if (isPrivate) {
     try {
@@ -223,7 +219,7 @@ const sendTip = async (
           fromUser,
           amount,
           interaction.guild!.name,
-          recipientBalance,
+          balances.toUser,
         ),
         allowedMentions: { parse: [] },
       });
@@ -233,10 +229,13 @@ const sendTip = async (
     }
   }
   await interaction.editReply({
-    content: buildTipConfirmationMessage(fromUser, toUser, amount, dmFailed, {
-      fromUser: senderBalance,
-      toUser: recipientBalance,
-    }),
+    content: buildTipConfirmationMessage(
+      fromUser,
+      toUser,
+      amount,
+      dmFailed,
+      balances,
+    ),
     allowedMentions: {
       parse: [],
       users: isPrivate ? [] : [fromUser.id, toUser.id],
@@ -325,12 +324,28 @@ export const tipCommand: Command = {
           ? error.message
           : "Could not process tip command."
       ).slice(0, 1500);
-      if (interaction.deferred || interaction.replied)
-        await interaction.editReply({
-          content,
-          allowedMentions: { parse: [] },
-        });
-      else
+      if (interaction.deferred || interaction.replied) {
+        if (interaction.ephemeral) {
+          await interaction.editReply({
+            content,
+            allowedMentions: { parse: [] },
+          });
+        } else {
+          await interaction
+            .deleteReply()
+            .catch((deleteError: unknown) =>
+              logger.warn(
+                "Could not remove public tip acknowledgment:",
+                deleteError,
+              ),
+            );
+          await interaction.followUp({
+            content,
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: { parse: [] },
+          });
+        }
+      } else
         await interaction.reply({
           content,
           flags: MessageFlags.Ephemeral,

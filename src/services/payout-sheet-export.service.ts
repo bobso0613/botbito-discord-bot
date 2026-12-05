@@ -2,7 +2,7 @@ import { escapeMarkdown, type Client, type Guild } from "discord.js";
 import { randomUUID } from "node:crypto";
 import type { sheets_v4 } from "googleapis";
 import { TIP_METADATA_KEY } from "../constants/tip.js";
-import type { TipStatus } from "../types/tip.js";
+import type { TipBalances, TipStatus } from "../types/tip.js";
 import type {
   ExportHistory,
   SignupExportHistoryEntry,
@@ -32,6 +32,7 @@ import {
   readPayoutFinalizationTotals,
   readPayoutCombinedShareReadyAmounts,
   readPayoutReleaseCombinedBalances,
+  readPayoutWorksheetClaimable,
   planPayoutSheetFinalization,
   planCompletedPayoutColumns,
   planPayoutShareRelease,
@@ -220,6 +221,7 @@ const readReleasedPayout = async (
  * @param updates Planned cell updates to verify.
  * @param remainingUnclaimed Expected evaluated Unclaimed balance.
  * @param attempts Maximum remaining verification reads.
+ * @returns Fresh worksheet snapshot whose planned cells and evaluated remainder were verified.
  * @throws When the sheet cannot be read, cells mismatch, or recalculation remains unconfirmed.
  */
 const verifyReleaseChanges = async (
@@ -227,7 +229,7 @@ const verifyReleaseChanges = async (
   updates: Parameters<typeof assertPayoutReleaseChanges>[2],
   remainingUnclaimed: number,
   attempts = READY_AMOUNT_READ_ATTEMPTS,
-): Promise<void> => {
+): Promise<sheets_v4.Schema$Spreadsheet> => {
   const spreadsheet = await readPayoutSpreadsheet(worksheet, true);
   try {
     assertPayoutReleaseChanges(
@@ -236,6 +238,7 @@ const verifyReleaseChanges = async (
       updates,
       remainingUnclaimed,
     );
+    return spreadsheet;
   } catch (error) {
     if (
       !(error instanceof PayoutFinalizationAmountsNotReadyError) ||
@@ -550,17 +553,93 @@ export const releasePayoutShares = async (
   });
 
 /**
- * Transfers shares atomically under the shared spreadsheet queue and confirms both rows.
- * Persists pending intent before writing; uncertain outcomes block further payout operations.
+ * Polls Combined against the claimable total in a verified worksheet snapshot.
+ * @param spreadsheet Verified guild worksheet values and formatting.
+ * @param worksheet Configured guild worksheet name.
+ * @param guildId Guild whose Combined column group must converge.
+ * @param discordTag Member tag used for both worksheet and Combined lookups.
+ * @returns Recalculated balance or null without invalidating a confirmed transfer.
+ */
+const readVerifiedTipClaimable = async (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  worksheet: string,
+  guildId: string,
+  discordTag: string,
+): Promise<number | null> => {
+  try {
+    const expected = readPayoutWorksheetClaimable(
+      spreadsheet,
+      worksheet,
+      discordTag,
+    );
+    const { getVerifiedClaimablePayout } = await import("./payout.service.js");
+    return await getVerifiedClaimablePayout({ guildId, discordTag }, expected);
+  } catch (error) {
+    logger.warn("Could not verify tip claimable balance:", error);
+    return null;
+  }
+};
+
+/**
+ * Reads a current worksheet total and waits for the guild's Combined balance to match.
+ * @param guildId Guild whose configured worksheet and Combined balances should be read.
+ * @param discordTag Selected member's current Discord tag.
+ * @returns Verified claimable balance, or null for missing, invalid or stale data.
+ */
+export const getTipClaimableBalance = async (
+  guildId: string,
+  discordTag: string,
+): Promise<number | null> =>
+  queuePayoutSheetOperation(async () => {
+    const worksheet = DISCORD_SETTINGS.payoutWorksheets?.[guildId];
+    if (!worksheet) return null;
+    return readVerifiedTipClaimable(
+      await readPayoutSpreadsheet(worksheet),
+      worksheet,
+      guildId,
+      discordTag,
+    );
+  }).catch((error: unknown) => {
+    logger.warn("Could not read tip claimable balance:", error);
+    return null;
+  });
+
+/**
+ * Removes only this confirmed tip's recovery marker; cleanup failures do not undo success.
+ * @param tipId Ledger identifier whose spreadsheet-scoped metadata can be removed.
+ * @returns Resolves after deletion or logging a best-effort cleanup failure.
+ */
+const cleanupTipMetadata = async (tipId: string): Promise<void> => {
+  try {
+    await writeReleaseBatch([
+      {
+        deleteDeveloperMetadata: {
+          dataFilter: {
+            developerMetadataLookup: {
+              metadataKey: TIP_METADATA_KEY,
+              metadataValue: tipId,
+              visibility: "DOCUMENT",
+            },
+          },
+        },
+      },
+    ]);
+  } catch (error) {
+    logger.warn("Could not remove confirmed tip metadata:", error);
+  }
+};
+
+/**
+ * Transfers shares atomically, confirms worksheet changes and polls Combined under the shared queue.
  * @param guildId Guild whose configured worksheet contains both members.
  * @param fromTag Sender's current Discord tag used for worksheet identity matching.
  * @param toTag Recipient's current Discord tag used for worksheet identity matching.
  * @param amount Positive whole zeny amount covered by the sender's available shares.
  * @param tipId Durable ledger identifier written as spreadsheet metadata in the same batch.
  * @param persist Callback that saves pending intent before writing and the final outcome afterward.
- * @returns Resolves after both balances are verified and confirmation is persisted.
+ * @returns Confirmed Combined balances; stale or missing balances are null without undoing the tip.
  * @throws For preflight or persistence failures, definitive Sheets rejection, or uncertain writes.
- * Uncertain outcomes block the shared queue until manual reconciliation and a bot restart.
+ * Explicit rate limits retry once. Uncertain writes retain their marker and block the shared queue.
  */
 export const transferPayoutTip = async (
   guildId: string,
@@ -569,7 +648,7 @@ export const transferPayoutTip = async (
   amount: number,
   tipId: string,
   persist: (status: TipStatus) => Promise<void>,
-): Promise<void> =>
+): Promise<TipBalances> =>
   queuePayoutSheetOperation(async () => {
     const key = spreadsheetQueueKey();
     if (uncertainWrites.has(key))
@@ -589,7 +668,7 @@ export const transferPayoutTip = async (
     await persist("pending");
     let written = false;
     try {
-      await writePayoutSpreadsheet([
+      await writeReleaseBatch([
         ...plan.sender.updates,
         ...plan.recipientUpdates,
         {
@@ -612,13 +691,19 @@ export const transferPayoutTip = async (
         plan.sender.updates,
         plan.sender.remainingUnclaimed,
       );
-      await verifyReleaseChanges(
+      const verified = await verifyReleaseChanges(
         worksheet,
         plan.recipientUpdates,
         plan.recipientUnclaimed,
       );
       await persist("confirmed");
       await cleanupReleaseDeletionMarker(marker);
+      await cleanupTipMetadata(tipId);
+      const [fromUser, toUser] = await Promise.all([
+        readVerifiedTipClaimable(verified, worksheet, guildId, fromTag),
+        readVerifiedTipClaimable(verified, worksheet, guildId, toTag),
+      ]);
+      return { fromUser, toUser };
     } catch (error) {
       if (!written && isDefinitiveReleaseFailure(error)) {
         await persist("rejected");

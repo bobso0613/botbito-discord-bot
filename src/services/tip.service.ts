@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { tipFilterChoices } from "../constants/tip.js";
-import type { TipRecord, TipUser } from "../types/tip.js";
+import type { TipBalances, TipRecord, TipUser } from "../types/tip.js";
 import { formatTipTimestamp, getTipDateMilliseconds } from "../utils/tip.js";
 import { transferPayoutTip } from "./payout-sheet-export.service.js";
 
 export type { TipRecord, TipStatus, TipUser } from "../types/tip.js";
 export { tipFilterChoices } from "../constants/tip.js";
+export { getTipClaimableBalance } from "./payout-sheet-export.service.js";
 
 /**
  * Resolves a guild's ledger beneath the bot's private storage directory.
@@ -82,7 +83,7 @@ const writeTipLedger = async (
  * @param fromUser Sender's current Discord and guild identity snapshot.
  * @param toUser Recipient's current Discord and guild identity snapshot.
  * @param amount Positive whole zeny amount to transfer from available shares.
- * @returns Resolves after both sheet balances and the confirmed ledger state are verified.
+ * @returns Verified Combined balances after confirming the ledger; stale or missing balances are null.
  * @throws For self-tips, duplicate interactions, unresolved prior tips, invalid sheet data,
  * insufficient shares, persistence failures or unconfirmed Sheets writes.
  * Pending or uncertain ledger entries require administrator reconciliation before another tip.
@@ -93,7 +94,7 @@ export const giveTip = async (
   fromUser: TipUser,
   toUser: TipUser,
   amount: number,
-): Promise<void> => {
+): Promise<TipBalances> => {
   if (fromUser.id === toUser.id) throw new Error("You cannot tip yourself.");
   let records: TipRecord[] = [];
   const entry: TipRecord = {
@@ -105,7 +106,7 @@ export const giveTip = async (
     tipDate: formatTipTimestamp(Date.now()),
     status: "pending",
   };
-  await transferPayoutTip(
+  return transferPayoutTip(
     guildId,
     fromUser.discordTag,
     toUser.discordTag,

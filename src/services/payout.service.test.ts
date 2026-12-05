@@ -7,8 +7,12 @@ jest.unstable_mockModule("./google-sheets.service.js", () => ({
   readCombinedPayoutSheetRows,
 }));
 
-const { getPayoutDetails, getPayoutSummary } =
-  await import("./payout.service.js");
+const {
+  getPayoutDetails,
+  getPayoutSummary,
+  getClaimablePayoutBalance,
+  getVerifiedClaimablePayout,
+} = await import("./payout.service.js");
 
 const sheetRows = [
   ["Discord Tag", "guild-a", "", "", "", "guild-b"],
@@ -32,6 +36,65 @@ describe("payout service", () => {
       currency: "z",
     });
   });
+  it("distinguishes missing Combined data from a genuine zero claimable balance", async () => {
+    await expect(
+      getClaimablePayoutBalance({ guildId: "guild-a", discordTag: "missing" }),
+    ).rejects.toThrow("missing");
+    await expect(
+      getClaimablePayoutBalance({ guildId: "missing", discordTag: "alice" }),
+    ).rejects.toThrow("missing");
+    await expect(
+      getClaimablePayoutBalance({ guildId: "guild-b", discordTag: "bob" }),
+    ).resolves.toBe(0);
+    const rows = sheetRows.map((row) => [...row]);
+    rows[2]![2] = "#REF!";
+    readCombinedPayoutSheetRows.mockResolvedValueOnce(rows);
+    await expect(
+      getClaimablePayoutBalance({ guildId: "guild-a", discordTag: "alice" }),
+    ).rejects.toThrow("evaluated");
+  });
+  it("does not read another guild's Share Ready header", async () => {
+    const rows = sheetRows.map((row) => [...row]);
+    rows[1]![2] = "";
+    readCombinedPayoutSheetRows.mockResolvedValueOnce(rows);
+    await expect(
+      getClaimablePayoutBalance({ guildId: "guild-a", discordTag: "alice" }),
+    ).rejects.toThrow("missing");
+  });
+  it("polls stale Combined balances until they converge", async () => {
+    jest.useFakeTimers();
+    try {
+      const after = sheetRows.map((row) => [...row]);
+      after[2]![2] = "300";
+      readCombinedPayoutSheetRows
+        .mockResolvedValueOnce(sheetRows)
+        .mockResolvedValueOnce(after);
+      const operation = getVerifiedClaimablePayout(
+        { guildId: "guild-a", discordTag: "alice" },
+        300,
+      );
+      await jest.runAllTimersAsync();
+      await expect(operation).resolves.toBe(300);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+  it.each(["alice", "missing"])(
+    "returns Unavailable when %s never converges",
+    async (discordTag) => {
+      jest.useFakeTimers();
+      try {
+        const operation = getVerifiedClaimablePayout(
+          { guildId: "guild-a", discordTag },
+          300,
+        );
+        await jest.runAllTimersAsync();
+        await expect(operation).resolves.toBeNull();
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
 
   it("returns zero balances when the guild or player is not in the sheet", async () => {
     await expect(

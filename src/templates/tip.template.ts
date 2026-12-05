@@ -32,7 +32,7 @@ const formatTipAmount = (record: TipRecord, userId: string): string => {
 /**
  * Formats a saved identity without relying on Discord's mention resolution or member cache.
  * @param user Ledger identity, preferring the guild display name over Discord name fallbacks.
- * @returns Clickable @name profile link with a readable label independent of mention resolution.
+ * @returns Clickable `@name` profile link with a readable label independent of mention resolution.
  */
 const formatTipUserName = (user: TipUser): string => {
   const name =
@@ -100,7 +100,7 @@ const buildTipLedgerFields = (
  * Builds one tip ledger page without sending messages or changing ledger state.
  * Uses the payout author, avatar thumbnail, guild footer and timestamp conventions.
  * Appends a desktop-viewing note because Discord stacks inline columns on mobile.
- * Uses linked @name labels so uncached or departed members remain readable without pinging.
+ * Uses linked `@name` labels so uncached or departed members remain readable without pinging.
  * @param records Confirmed, filtered and sorted ledger records.
  * @param context Selected user's identity, avatar and invoking guild presentation data.
  * @param invokerId Requesting user ID; determines whether the From column is needed.

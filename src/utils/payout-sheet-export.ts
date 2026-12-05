@@ -2561,6 +2561,44 @@ const releaseReadyRuns = (
 };
 
 /**
+ * Reads the worksheet's complete claimable amount from yellow runs and Unclaimed.
+ * @param spreadsheet Current guild worksheet grid with evaluated share values.
+ * @param worksheet Configured guild worksheet name.
+ * @param discordTag Member tag used to locate the payout row.
+ * @returns Evaluated claimable total, including ready runs not consolidated by a tip.
+ * @throws When the member, boundary, values or Unclaimed formatting cannot be verified.
+ */
+export const readPayoutWorksheetClaimable = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  worksheet: string,
+  discordTag: string,
+): number => {
+  const sheet = spreadsheet.sheets?.find(
+    (candidate) => candidate.properties?.title === worksheet,
+  );
+  if (!sheet) throw new Error("Payout worksheet not found.");
+  const grid = sheetGrid(sheet);
+  const boundary = findUnclaimedColumn(grid[4] ?? []);
+  const row = identityRows(grid, 2, 9).get(normalizeTag(discordTag));
+  if (row == null) throw new Error("The selected user has no payout row.");
+  const cells = grid[row] ?? [];
+  const cell = cells[boundary];
+  const hasValue = Object.values(cell?.userEnteredValue ?? {}).some(
+    (value) => value != null && value !== "",
+  );
+  const unclaimed = hasValue ? payoutCellAmount(cell) : 0;
+  if (
+    unclaimed == null ||
+    (unclaimed !== 0 && !hasFinalShareColor(cell, READY_SHARE_COLOR))
+  )
+    throw new Error("Unclaimed is not a verified claimable number.");
+  const total = releaseReadyRuns(cells, boundary, row).total + unclaimed;
+  if (!Number.isFinite(total) || Math.abs(total) > Number.MAX_SAFE_INTEGER)
+    throw new Error("The claimable balance is not a safe number.");
+  return total;
+};
+
+/**
  * Reads evaluated Combined balances for a release's guild and member.
  * @param spreadsheet Current payout worksheet and Combined grids.
  * @param guildId Guild whose Combined column group contains the balances.
