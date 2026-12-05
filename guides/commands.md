@@ -8,7 +8,7 @@
 
 `/resyncexport` retries the managed Sheets sync from a payout thread. For a manually prepared, unlinked run, specify its actual column with `column` so the bot can validate and link it; see [Payouts and Sheets](payouts.md) for requirements.
 
-`/sendsharenotification verified:True` sends the missed breakdown and eligible DMs for a locked, completed Ready payout after an unconfirmed Sheets update has been manually repaired and its recalculated balances checked. Only the original organizer or a member with Manage Server can use it in the payout thread; see [Payouts and Sheets](payouts.md).
+`/sendsharenotification verified:True` sends the missed breakdown and eligible DMs for a locked, completed Ready payout after an unconfirmed Sheets update has been manually repaired and its recalculated balances checked. The command response is public. Only the original organizer or a member with Manage Server can use it in the payout thread; see [Payouts and Sheets](payouts.md).
 
 `/removeexport` permanently removes a pending payout thread and its purple Export ID-linked Sheets column after a private confirmation. See [Payouts and Sheets](payouts.md) for permissions and recovery details.
 
