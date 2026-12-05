@@ -14,6 +14,7 @@ import {
   assertPayoutFinalizationColumnRemoved,
   planPayoutSheetFinalization,
   planPayoutShareRelease,
+  planPayoutTip,
   getPayoutFinalizationColumnName,
   readPayoutFinalizationShareAmounts,
   readPayoutFinalizationTotals,
@@ -561,6 +562,88 @@ export const buildSpreadsheet = (): sheets_v4.Schema$Spreadsheet => {
     ],
   };
 };
+
+describe("payout tip planning", () => {
+  const ready = (amount: number): sheets_v4.Schema$CellData => ({
+    userEnteredValue: { numberValue: amount },
+    effectiveValue: { numberValue: amount },
+    userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+  });
+  const fixture = () => {
+    const spreadsheet = buildSpreadsheet();
+    const rows = spreadsheet.sheets![0]!.data![0]!.rowData!;
+    rows[9]!.values![5] = ready(100);
+    rows[9]!.values![6] = ready(200);
+    rows[10]!.values![2] = text("@bob");
+    rows[10]!.values![5] = ready(50);
+    rows[10]!.values![6] = buildPendingShareCell(6, 1);
+    return spreadsheet;
+  };
+  it("consolidates both users without including pending recipient shares", () => {
+    const plan = planPayoutTip(fixture(), "FSN 2026", "alice", "bob", 100);
+    expect(plan.sender.remainingUnclaimed).toBe(200);
+    expect(plan.recipientUnclaimed).toBe(150);
+    expect(
+      plan.recipientUpdates.map(
+        (request) => request.updateCells!.start!.columnIndex,
+      ),
+    ).toEqual([5, 7]);
+    expect(
+      plan.recipientUpdates[1]!.updateCells!.rows![0]!.values![0]!
+        .userEnteredValue,
+    ).toEqual({ formulaValue: "=0+F11+100" });
+    expect(plan.sender.remainingUnclaimed + plan.recipientUnclaimed).toBe(350);
+  });
+  it("uses sender Unclaimed first and preserves recipient formula references", () => {
+    const spreadsheet = fixture();
+    const rows = spreadsheet.sheets![0]!.data![0]!.rowData!;
+    rows[9]!.values![7] = ready(500);
+    rows[10]!.values![7] = {
+      ...ready(200),
+      userEnteredValue: { formulaValue: "=200" },
+    };
+    const plan = planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 100);
+    expect(plan.sender.updates).toHaveLength(1);
+    expect(plan.sender.remainingUnclaimed).toBe(400);
+    expect(plan.recipientUnclaimed).toBe(350);
+    expect(
+      plan.recipientUpdates[1]!.updateCells!.rows![0]!.values![0]!
+        .userEnteredValue,
+    ).toEqual({ formulaValue: "=(200)+F11+100" });
+  });
+  it("consolidates negative recipient adjustments even when the net credit is zero", () => {
+    const spreadsheet = fixture();
+    const cells = spreadsheet.sheets![0]!.data![0]!.rowData![10]!.values!;
+    cells[5] = ready(-100);
+    cells[7] = ready(200);
+    const plan = planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 100);
+    expect(plan.recipientUnclaimed).toBe(200);
+    expect(plan.recipientUpdates).toHaveLength(2);
+    expect(
+      plan.recipientUpdates[1]!.updateCells!.rows![0]!.values![0]!
+        .userEnteredValue,
+    ).toEqual({ formulaValue: "=200+F11+100" });
+  });
+  it.each([0, -1, 0.5, Infinity, Number.MAX_SAFE_INTEGER + 1])(
+    "rejects invalid tip amount %s",
+    (amount) => {
+      expect(() =>
+        planPayoutTip(fixture(), "FSN 2026", "alice", "bob", amount),
+      ).toThrow("positive whole");
+    },
+  );
+  it("rejects self-tips, missing recipients, and insufficient balances", () => {
+    expect(() =>
+      planPayoutTip(fixture(), "FSN 2026", "alice", "@ALICE", 1),
+    ).toThrow("yourself");
+    expect(() =>
+      planPayoutTip(fixture(), "FSN 2026", "alice", "missing", 1),
+    ).toThrow("no payout row");
+    expect(() =>
+      planPayoutTip(fixture(), "FSN 2026", "alice", "bob", 301),
+    ).toThrow("insufficient");
+  });
+});
 
 export const buildSnapshot = (): PayoutSheetSnapshot & {
   members: PayoutSheetMember[];

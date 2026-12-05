@@ -33,8 +33,13 @@ describe("payout embed builders", () => {
         { name: "This run", value: "`100,000 z`", inline: false },
         { name: "Total unclaimed", value: "`250,000 z`", inline: false },
         {
-          name: "How to claim",
-          value: expect.stringContaining("Please type `/payout` in Test Guild"),
+          name: "\u200b",
+          value: `Message @${DISCORD_SETTINGS.payoutToPingTag} (<@${DISCORD_SETTINGS.payoutToPingId}>) to claim`,
+          inline: false,
+        },
+        {
+          name: "Command to check balance",
+          value: "`/payout`",
           inline: false,
         },
       ],

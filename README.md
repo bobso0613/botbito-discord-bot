@@ -10,6 +10,8 @@ The configured payout contact can use `/releaseshare` to release a member's read
 
 ## Guides
 
+Members can give unclaimed shares with `/tip give` and view their sent and received tip ledger with `/tip show`. See [Payouts and Sheets](guides/payouts.md) for privacy, filters and recovery.
+
 [Setup and Deployment](guides/setup.md)
 [Commands](guides/commands.md)
 [Payouts and Sheets](guides/payouts.md)

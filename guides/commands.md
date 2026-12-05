@@ -4,6 +4,8 @@
 
 ## Commands 💬
 
+`/tip give touser:<member> amount:<positive whole zeny> sendprivately:<boolean>` transfers your unclaimed shares to another server member and shows both users' new claimable balances. Private replies also DM the recipient. `/tip show user:<member> sendprivately:<boolean> filter:<choice> sort:<asc|desc>` shows sent and received tips in aligned fields with signed amounts, live Discord timestamps and the selected user's current claimable balance. Pages contain 15 records, defaulting to your last 30 days newest first. Viewing another user is always public. See [Payouts and Sheets](payouts.md) for balance rules, ledger storage and recovery.
+
 `/set notification setting setting:On|Off` is available in payout-enabled servers. It saves your personal DM notification preference for that server and confirms it ephemerally with the server name and choice. Notifications default to On. Off skips Ready DMs from `/set share status` and `/sendsharenotification`; a participant with a negative run share or total unclaimed balance also receives no Ready DM. Other DM commands and buttons are unchanged. Each payout server keeps a separate preference in its guild settings file.
 
 `/resyncexport` retries the managed Sheets sync from a payout thread. For a manually prepared, unlinked run, specify its actual column with `column` so the bot can validate and link it; see [Payouts and Sheets](payouts.md) for requirements.
