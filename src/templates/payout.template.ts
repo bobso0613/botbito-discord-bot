@@ -150,11 +150,13 @@ export const buildReadyShareStatusEmbed = (
         inline: false,
       },
       {
-        name: "How to claim",
-        value: [
-          `Please type \`/payout\` in ${context.guildName ?? "your server"} for your totals.`,
-          `If you also want to claim you may message @${escapeMarkdown(DISCORD_SETTINGS.payoutToPingTag)} (<@${DISCORD_SETTINGS.payoutToPingId}>)`,
-        ].join("\n"),
+        name: "\u200b",
+        value: `Message @${escapeMarkdown(DISCORD_SETTINGS.payoutToPingTag)} (<@${DISCORD_SETTINGS.payoutToPingId}>) to claim`,
+        inline: false,
+      },
+      {
+        name: "Command to check balance",
+        value: "`/payout`",
         inline: false,
       },
     )

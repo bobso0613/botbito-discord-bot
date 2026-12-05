@@ -369,8 +369,13 @@ describe("/set share status", () => {
       { name: "This run", value: "`100,000 z`", inline: false },
       { name: "Total unclaimed", value: "`250,000 z`", inline: false },
       {
-        name: "How to claim",
-        value: expect.stringContaining("Please type `/payout` in Actual Guild"),
+        name: "\u200b",
+        value: "Message @contact-tag (<@contact-id>) to claim",
+        inline: false,
+      },
+      {
+        name: "Command to check balance",
+        value: "`/payout`",
         inline: false,
       },
     ]);
