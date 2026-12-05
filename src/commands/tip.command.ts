@@ -174,12 +174,14 @@ const sendTip = async (
   const amount = /^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(input)
     ? Number(input.replaceAll(",", ""))
     : Number.NaN;
-  if (
-    user.id === interaction.user.id ||
-    user.bot ||
-    !Number.isSafeInteger(amount) ||
-    amount <= 0
-  ) {
+  if (user.id === interaction.user.id) {
+    await interaction.reply({
+      content: "You cannot tip yourself.",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  if (user.bot || !Number.isSafeInteger(amount) || amount <= 0) {
     await interaction.reply({
       content:
         "Choose another non-bot server member and a positive whole zeny amount.",

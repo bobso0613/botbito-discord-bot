@@ -641,7 +641,19 @@ describe("payout tip planning", () => {
     ).toThrow("no payout row");
     expect(() =>
       planPayoutTip(fixture(), "FSN 2026", "alice", "bob", 301),
-    ).toThrow("insufficient");
+    ).toThrow("Insufficient claimable shares");
+  });
+  it("reports insufficient combined yellow shares and Unclaimed", () => {
+    const spreadsheet = fixture();
+    spreadsheet.sheets![0]!.data![0]!.rowData![9]!.values![7] = ready(1_500);
+    expect(() =>
+      planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 1_801),
+    ).toThrow(
+      "Insufficient claimable shares: your requested tip exceeds your balance of `1,800 z`.",
+    );
+    expect(() =>
+      planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 1_600),
+    ).toThrow("Unclaimed is insufficient");
   });
 });
 
