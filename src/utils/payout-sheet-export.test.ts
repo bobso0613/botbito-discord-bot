@@ -653,7 +653,13 @@ describe("payout tip planning", () => {
     );
     expect(() =>
       planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 1_600),
-    ).toThrow("Unclaimed is insufficient");
+    ).toThrow(
+      "Unclaimed is insufficient to cover the requested amount. Current Unclaimed balance: `1,500 z`.",
+    );
+    expect(
+      planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 1_500).sender
+        .remainingUnclaimed,
+    ).toBe(0);
   });
 });
 

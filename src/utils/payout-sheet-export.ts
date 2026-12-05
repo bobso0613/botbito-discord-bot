@@ -2765,7 +2765,7 @@ const selectReleaseAmounts = (
       Math.abs(amount) > Math.abs(unclaimed)
     ) {
       throw new Error(
-        "Unclaimed is insufficient to cover the requested amount.",
+        `Unclaimed is insufficient to cover the requested amount. Current Unclaimed balance: ${formatZeny(unclaimed)}.`,
       );
     }
     return { readyColumns: [], readyTotal: 0, remaining: unclaimed - amount };
