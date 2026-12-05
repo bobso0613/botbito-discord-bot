@@ -1,6 +1,8 @@
 import { escapeMarkdown, type Client, type Guild } from "discord.js";
 import { randomUUID } from "node:crypto";
 import type { sheets_v4 } from "googleapis";
+import { TIP_METADATA_KEY } from "../constants/tip.js";
+import type { TipStatus } from "../types/tip.js";
 import type {
   ExportHistory,
   SignupExportHistoryEntry,
@@ -33,6 +35,7 @@ import {
   planPayoutSheetFinalization,
   planCompletedPayoutColumns,
   planPayoutShareRelease,
+  planPayoutTip,
   planPayoutSheetExport,
   planPayoutColumnLink,
   payoutColumnLabel,
@@ -542,6 +545,94 @@ export const releasePayoutShares = async (
         : "";
       throw new Error(
         `The release may have changed the sheet. Do not retry; inspect ${worksheet}${columnNotice}, resolve the outcome, and restart the bot. ${detail}`,
+      );
+    }
+  });
+
+/**
+ * Transfers shares atomically under the shared spreadsheet queue and confirms both rows.
+ * Persists pending intent before writing; uncertain outcomes block further payout operations.
+ * @param guildId Guild whose configured worksheet contains both members.
+ * @param fromTag Sender's current Discord tag used for worksheet identity matching.
+ * @param toTag Recipient's current Discord tag used for worksheet identity matching.
+ * @param amount Positive whole zeny amount covered by the sender's available shares.
+ * @param tipId Durable ledger identifier written as spreadsheet metadata in the same batch.
+ * @param persist Callback that saves pending intent before writing and the final outcome afterward.
+ * @returns Resolves after both balances are verified and confirmation is persisted.
+ * @throws For preflight or persistence failures, definitive Sheets rejection, or uncertain writes.
+ * Uncertain outcomes block the shared queue until manual reconciliation and a bot restart.
+ */
+export const transferPayoutTip = async (
+  guildId: string,
+  fromTag: string,
+  toTag: string,
+  amount: number,
+  tipId: string,
+  persist: (status: TipStatus) => Promise<void>,
+): Promise<void> =>
+  queuePayoutSheetOperation(async () => {
+    const key = spreadsheetQueueKey();
+    if (uncertainWrites.has(key))
+      throw new Error(
+        "A previous Sheets write is unconfirmed; resolve it before tipping.",
+      );
+    const worksheet = DISCORD_SETTINGS.payoutWorksheets?.[guildId];
+    if (!worksheet)
+      throw new Error("No payout worksheet is configured for this server.");
+    const plan = planPayoutTip(
+      await readPayoutSpreadsheet(worksheet),
+      worksheet,
+      fromTag,
+      toTag,
+      amount,
+    );
+    await persist("pending");
+    let written = false;
+    try {
+      await writePayoutSpreadsheet([
+        ...plan.sender.updates,
+        ...plan.recipientUpdates,
+        {
+          createDeveloperMetadata: {
+            developerMetadata: {
+              metadataKey: TIP_METADATA_KEY,
+              metadataValue: tipId,
+              visibility: "DOCUMENT",
+              location: { spreadsheet: true },
+            },
+          },
+        },
+      ]);
+      written = true;
+      const marker = randomUUID();
+      await insertReleaseTemporaryColumn(worksheet, plan.sender.insert, marker);
+      await deleteReleaseTemporaryColumn(worksheet, plan.sender.remove, marker);
+      await verifyReleaseChanges(
+        worksheet,
+        plan.sender.updates,
+        plan.sender.remainingUnclaimed,
+      );
+      await verifyReleaseChanges(
+        worksheet,
+        plan.recipientUpdates,
+        plan.recipientUnclaimed,
+      );
+      await persist("confirmed");
+      await cleanupReleaseDeletionMarker(marker);
+    } catch (error) {
+      if (!written && isDefinitiveReleaseFailure(error)) {
+        await persist("rejected");
+        throw new Error(
+          "Google Sheets rejected the tip; no shares were transferred.",
+        );
+      }
+      uncertainRemovals.add(key);
+      await persist("uncertain").catch((saveError: unknown) =>
+        logger.error("Could not save uncertain tip:", saveError),
+      );
+      logger.error("Tip transfer is unconfirmed:", error);
+      throw new Error(
+        `Tip outcome is unconfirmed. Do not retry. Ask an administrator to inspect ${worksheet}, any temporary column before Unclaimed, and ledger entry ${tipId}, then resolve the ledger and restart the bot.`,
       );
     }
   });

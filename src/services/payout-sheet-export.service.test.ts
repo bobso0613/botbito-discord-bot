@@ -67,6 +67,7 @@ const {
   PayoutSheetNoWriteAttemptError,
   queuePayoutSheetOperation,
   releasePayoutShares,
+  transferPayoutTip,
   hideCompletedPayoutColumns,
   syncPayoutExport,
 } = await import("./payout-sheet-export.service.js");
@@ -230,6 +231,123 @@ describe("payout Sheets synchronization", () => {
     readPayoutSpreadsheet.mockResolvedValue(grid());
     writePayoutSpreadsheet.mockResolvedValue();
     save.mockResolvedValue();
+  });
+
+  const tipGrid = () => {
+    const before = grid();
+    const rows = before.sheets![0]!.data![0]!.rowData!;
+    rows[9]!.values![6]!.userEnteredFormat = {
+      backgroundColor: READY_SHARE_COLOR,
+    };
+    rows[10]!.values![2] = { userEnteredValue: { stringValue: "@bob" } };
+    return before;
+  };
+  it("writes both tip balances and its ledger identifier atomically, then verifies both rows", async () => {
+    const before = tipGrid();
+    const after = structuredClone(before);
+    const rows = after.sheets![0]!.data![0]!.rowData!;
+    rows[9]!.values![6]!.userEnteredFormat = {
+      backgroundColor: NO_SHARE_COLOR,
+    };
+    rows[9]!.values![7] = {
+      userEnteredValue: { formulaValue: "=(G10)-100" },
+      effectiveValue: { numberValue: 99_900 },
+      userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+    };
+    rows[10]!.values![7] = {
+      userEnteredValue: { formulaValue: "=0+100" },
+      effectiveValue: { numberValue: 100 },
+      userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+    };
+    readPayoutSpreadsheet
+      .mockResolvedValueOnce(before)
+      .mockResolvedValue(after);
+    const persist = jest
+      .fn<(status: string) => Promise<void>>()
+      .mockResolvedValue();
+    await transferPayoutTip(
+      "499171225046876170",
+      "alice",
+      "bob",
+      100,
+      "tip1",
+      persist,
+    );
+    const batch = writePayoutSpreadsheet.mock.calls[0]![0];
+    expect(
+      batch.map((request) => request.updateCells?.start?.rowIndex),
+    ).toEqual([9, 9, 10, undefined]);
+    expect(batch[3]!.createDeveloperMetadata!.developerMetadata).toMatchObject({
+      metadataKey: "botbito-tip-id",
+      metadataValue: "tip1",
+    });
+    expect(persist.mock.calls).toEqual([["pending"], ["confirmed"]]);
+    expect(persist.mock.invocationCallOrder[0]).toBeLessThan(
+      writePayoutSpreadsheet.mock.invocationCallOrder[0]!,
+    );
+    expect(readPayoutSpreadsheet).toHaveBeenCalledTimes(3);
+  });
+  it("does not attempt tip writes if durable pending persistence fails", async () => {
+    readPayoutSpreadsheet.mockResolvedValue(tipGrid());
+    const persist = jest
+      .fn<(status: string) => Promise<void>>()
+      .mockRejectedValue(new Error("disk full"));
+    await expect(
+      transferPayoutTip(
+        "499171225046876170",
+        "alice",
+        "bob",
+        100,
+        "tip1",
+        persist,
+      ),
+    ).rejects.toThrow("disk full");
+    expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+  });
+  it("records a definitively rejected tip without blocking the queue", async () => {
+    readPayoutSpreadsheet.mockResolvedValue(tipGrid());
+    writePayoutSpreadsheet.mockRejectedValueOnce(
+      Object.assign(new Error("forbidden"), { code: 403 }),
+    );
+    const persist = jest
+      .fn<(status: string) => Promise<void>>()
+      .mockResolvedValue();
+    await expect(
+      transferPayoutTip(
+        "499171225046876170",
+        "alice",
+        "bob",
+        100,
+        "tip1",
+        persist,
+      ),
+    ).rejects.toThrow("no shares were transferred");
+    expect(persist.mock.calls).toEqual([["pending"], ["rejected"]]);
+    await expect(
+      queuePayoutSheetOperation(async () => "available"),
+    ).resolves.toBe("available");
+  });
+  it("records uncertain tip writes, does not retry and blocks subsequent payout operations", async () => {
+    readPayoutSpreadsheet.mockResolvedValue(tipGrid());
+    writePayoutSpreadsheet.mockRejectedValueOnce(new Error("connection reset"));
+    const persist = jest
+      .fn<(status: string) => Promise<void>>()
+      .mockResolvedValue();
+    await expect(
+      transferPayoutTip(
+        "499171225046876170",
+        "alice",
+        "bob",
+        100,
+        "tip1",
+        persist,
+      ),
+    ).rejects.toThrow("Do not retry");
+    expect(persist.mock.calls).toEqual([["pending"], ["uncertain"]]);
+    expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(1);
+    await expect(
+      queuePayoutSheetOperation(async () => "unavailable"),
+    ).rejects.toThrow("uncertain");
   });
 
   it("releases shares in separate verified recalculation batches", async () => {

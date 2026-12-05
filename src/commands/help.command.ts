@@ -17,6 +17,8 @@ export type HelpInteraction = ChatInputCommandInteraction | ButtonInteraction;
 const CATEGORY_BY_COMMAND_NAME: Record<string, string> = {
   "/payout": "Payout",
   "/releaseshare": "Payout",
+  "/tip give": "Tips",
+  "/tip show": "Tips",
   "/payoutsummary": "Payout",
   "/stats": "Payout",
   "/changesharevendor": "Payout",
@@ -75,6 +77,7 @@ const CATEGORY_BY_COMMAND_NAME: Record<string, string> = {
 };
 const CATEGORY_ORDER = [
   "Payout",
+  "Tips",
   "Schedule",
   "Administration",
   "Cooldown",

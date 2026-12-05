@@ -18,6 +18,26 @@ const createInteraction = () => ({
 describe("help command", () => {
   it.each([
     {
+      command: "/tip give",
+      expected: [
+        "positive whole zeny",
+        "recipient",
+        "**touser** (required)",
+        "**amount** (required)",
+        "ephemeral",
+      ],
+    },
+    {
+      command: "/tip show",
+      expected: [
+        "15 records per page",
+        "last 30 days",
+        "UTC",
+        "another user is always public",
+        "**filter** (optional)",
+      ],
+    },
+    {
       command: "/payout",
       expected: [
         "Currently Vending below Distributed",

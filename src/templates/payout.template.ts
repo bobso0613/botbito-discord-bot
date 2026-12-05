@@ -7,6 +7,20 @@ import { DISCORD_SETTINGS } from "../config/discord-settings.js";
 
 const pepeMoneyRainEmojiId = process.env.PEPEMONEYRAIN_EMOJI_ID;
 
+/** Configured claimable-share emoji shared by payout fields and tip balance messages. */
+export const PAYOUT_CLAIMABLE_EMOJI = `<a:pepemoneyrain:${pepeMoneyRainEmojiId}>`;
+
+/**
+ * Builds the shared claimable balance field used by payout and tip embeds.
+ * @param amount Current Share Ready balance in zeny.
+ * @returns Inline field with the configured money emoji and formatted balance.
+ */
+export const buildPayoutClaimableField = (amount: number) => ({
+  name: `${PAYOUT_CLAIMABLE_EMOJI} Claimable`,
+  value: formatZeny(amount),
+  inline: true,
+});
+
 const getClaimMessage = (
   context: InteractionContext,
   includeForPayoutContact = false,
@@ -54,11 +68,7 @@ export const buildPayoutEmbeds = (
     .setFooter(footer)
     .setTimestamp();
   const fields = [
-    {
-      name: `<a:pepemoneyrain:${pepeMoneyRainEmojiId}> Claimable`,
-      value: `${formatZeny(details.shareReady)}`,
-      inline: true,
-    },
+    buildPayoutClaimableField(details.shareReady),
     {
       name: "⌛ Pending",
       value: formatZeny(details.pending),

@@ -90,6 +90,52 @@ export const COMMAND_GUIDE: ReadonlyArray<{
     ],
   },
   {
+    name: "/tip give",
+    summary: "Give unclaimed shares to another member.",
+    description:
+      "Transfer a positive whole zeny amount to another non-bot server member. Uses nonzero Unclaimed first; otherwise consolidates all yellow ready runs before deducting. The recipient's yellow runs are consolidated into Unclaimed before adding the tip. Both users need payout rows. Pending shares are excluded. The reply includes both users' new claimable balances. Public by default; sendprivately makes the reply ephemeral and DMs the recipient. Blocked DMs or balance lookup failures do not undo a successful transfer. Unconfirmed writes require administrator inspection; never retry blindly.",
+    emoji: "💸",
+    parameters: [
+      {
+        name: "touser",
+        description: "Server member receiving the tip",
+        required: true,
+      },
+      {
+        name: "amount",
+        description: "Positive whole zeny, optionally comma-separated",
+        required: true,
+      },
+      {
+        name: "sendprivately",
+        description: "Ephemeral reply and recipient DM (default: false)",
+      },
+    ],
+  },
+  {
+    name: "/tip show",
+    summary: "View sent and received tips, 15 per page.",
+    description:
+      "View this server's confirmed sent and received tips for yourself or another user, 15 records per page. Defaults to the last 30 days, newest first. Aligned fields show From -> To (To only when From is the invoker), signed Amount and live Discord relative Date. Rows use saved display names, falling back to global names, usernames or tags without relying on mention resolution. Long names are shortened. Sent tips are negative and received tips positive from the viewed user's perspective; stored amounts stay positive. The final field shows their current claimable balance. Only the invoker can change pages; controls expire after two minutes. UTC dates use Discord timestamps; legacy ISO dates remain readable. Viewing another user is always public.",
+    emoji: "📄",
+    parameters: [
+      {
+        name: "user",
+        description: "User whose tips to show (default: invoker)",
+      },
+      {
+        name: "sendprivately",
+        description:
+          "Show privately (default: false); ignored for another user",
+      },
+      {
+        name: "filter",
+        description: "Last 7, 30 (default), 90 days, or All time",
+      },
+      { name: "sort", description: "Date order: asc or desc (default: desc)" },
+    ],
+  },
+  {
     name: "/stats",
     summary: "View personal or guild payout amounts by instance.",
     description:
