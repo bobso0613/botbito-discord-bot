@@ -93,7 +93,7 @@ export const COMMAND_GUIDE: ReadonlyArray<{
     name: "/tip give",
     summary: "Give unclaimed shares to another member.",
     description:
-      "Transfer a positive whole zeny amount to another non-bot server member. Uses nonzero Unclaimed first; otherwise consolidates all yellow ready runs before deducting. The recipient's yellow runs are consolidated into Unclaimed before adding the tip. Both users need payout rows. Pending shares are excluded. The reply includes both users' new claimable balances. Public by default; sendprivately makes the reply ephemeral and DMs the recipient. Blocked DMs or balance lookup failures do not undo a successful transfer. Unconfirmed writes require administrator inspection; never retry blindly.",
+      "Transfer a positive whole zeny amount to another non-bot server member. Uses nonzero Unclaimed first; otherwise consolidates all yellow ready runs before deducting. The recipient's yellow runs are consolidated into Unclaimed before adding the tip. The sender needs a payout row; missing recipient rows are added to the guild and Combined sheets. Pending shares are excluded. The reply includes both users' new claimable balances. Public by default; sendprivately makes the reply ephemeral and DMs the recipient. Blocked DMs or balance lookup failures do not undo a successful transfer. Unconfirmed writes require administrator inspection; never retry blindly.",
     emoji: "💸",
     parameters: [
       {

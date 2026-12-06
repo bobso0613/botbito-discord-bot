@@ -20,6 +20,50 @@ const context: InteractionContext = {
 };
 
 describe("buildGuildScheduleEmbed", () => {
+  it("hides restricted channel links in public schedule announcements", () => {
+    const embed = buildGuildScheduleEmbed(
+      [
+        {
+          title: "Private Run",
+          timestamp: "<t:4070905800:F>",
+          channelName: "private-channel",
+          channelUrl: "https://discord.com/channels/guild/private",
+          isSignedUp: true,
+          isReserve: false,
+          isRoleRestricted: true,
+        },
+      ],
+      context,
+      ["Runs"],
+      true,
+      true,
+    );
+    expect(embed.data.description).toContain("Private Run (Private run)");
+    expect(embed.data.description).not.toContain("private-channel");
+    expect(embed.data.description).not.toContain(
+      "https://discord.com/channels/guild/private",
+    );
+  });
+
+  it("includes a guild icon and name when a schedule identifies its source guild", () => {
+    const embed = buildGuildScheduleEmbed(
+      [
+        {
+          title: "Run",
+          timestamp: "<t:4070905800:F>",
+          channelName: "run",
+          channelUrl: "https://discord.com/channels/guild/run",
+          guildName: "Other Guild",
+          guildIcon: "[icon]",
+          isSignedUp: false,
+          isReserve: false,
+        },
+      ],
+      context,
+      ["Runs"],
+    );
+    expect(embed.data.description).toContain("[icon] - Other Guild");
+  });
   it("builds four labeled primary personal action buttons for schedule output", () => {
     expect(buildScheduleActionRow().toJSON()).toMatchObject({
       components: [

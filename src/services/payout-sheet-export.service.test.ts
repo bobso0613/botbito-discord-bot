@@ -339,6 +339,94 @@ describe("payout Sheets synchronization", () => {
       writePayoutSpreadsheet.mock.invocationCallOrder.at(-1),
     ).toBeGreaterThan(persist.mock.invocationCallOrder[1]!);
   });
+  it("creates both missing recipient rows in the transfer batch and confirms them", async () => {
+    const before = tipGrid();
+    before.sheets![0]!.data![0]!.rowData![10]!.values = [];
+    const after = tipAfterGrid();
+    const combinedRows = after.sheets![1]!.data![0]!.rowData!;
+    combinedRows.push({
+      values: [
+        { userEnteredValue: { stringValue: "@bob" } },
+        {
+          userEnteredValue: {
+            formulaValue:
+              "=IFERROR(VLOOKUP($A4,'FSN 2026'!$C$10:$Z$100,8,FALSE),0)",
+          },
+        },
+      ],
+    });
+    readPayoutSpreadsheet
+      .mockResolvedValueOnce(before)
+      .mockResolvedValue(after);
+    const persist = jest
+      .fn<(status: string) => Promise<void>>()
+      .mockResolvedValue();
+    await expect(
+      transferPayoutTip(
+        "499171225046876170",
+        "alice",
+        "bob",
+        100,
+        "tip-new",
+        persist,
+        { userId: "222", displayName: "Bob", discordTag: "bob" },
+      ),
+    ).resolves.toEqual({ fromUser: 99_900, toUser: 100 });
+    const batch = writePayoutSpreadsheet.mock.calls[0]![0];
+    expect(batch).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          updateCells: expect.objectContaining({
+            start: { sheetId: 1, rowIndex: 10, columnIndex: 2 },
+            rows: [{ values: [{ userEnteredValue: { stringValue: "@bob" } }] }],
+          }),
+        }),
+        expect.objectContaining({
+          updateCells: expect.objectContaining({
+            start: { sheetId: 2, rowIndex: 3, columnIndex: 0 },
+            rows: [{ values: [{ userEnteredValue: { stringValue: "@bob" } }] }],
+          }),
+        }),
+        expect.objectContaining({
+          updateCells: expect.objectContaining({
+            start: { sheetId: 1, rowIndex: 10, columnIndex: 7 },
+            rows: [
+              {
+                values: [
+                  expect.objectContaining({
+                    userEnteredValue: { formulaValue: "=0+100" },
+                  }),
+                ],
+              },
+            ],
+          }),
+        }),
+      ]),
+    );
+    expect(persist.mock.calls).toEqual([["pending"], ["confirmed"]]);
+  });
+  it("marks the transfer uncertain if a new Combined row cannot be confirmed", async () => {
+    const before = tipGrid();
+    before.sheets![0]!.data![0]!.rowData![10]!.values = [];
+    readPayoutSpreadsheet
+      .mockResolvedValueOnce(before)
+      .mockResolvedValue(tipAfterGrid());
+    const persist = jest
+      .fn<(status: string) => Promise<void>>()
+      .mockResolvedValue();
+    await expect(
+      transferPayoutTip(
+        "499171225046876170",
+        "alice",
+        "bob",
+        100,
+        "tip-new",
+        persist,
+        { userId: "222", displayName: "Bob", discordTag: "bob" },
+      ),
+    ).rejects.toThrow("Do not retry");
+    expect(persist.mock.calls).toEqual([["pending"], ["uncertain"]]);
+  });
   it("retries one explicitly rate-limited tip batch without repeating ledger intent", async () => {
     readPayoutSpreadsheet
       .mockResolvedValueOnce(tipGrid())
@@ -469,6 +557,49 @@ describe("payout Sheets synchronization", () => {
         persist,
       ),
     ).rejects.toThrow("disk full");
+    expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+  });
+  it("reports a missing sender without persisting or writing a tip", async () => {
+    readPayoutSpreadsheet.mockResolvedValue(tipGrid());
+    const persist = jest
+      .fn<(status: string) => Promise<void>>()
+      .mockResolvedValue();
+    await expect(
+      transferPayoutTip(
+        "499171225046876170",
+        "missing",
+        "bob",
+        100,
+        "tip1",
+        persist,
+        { userId: "222", displayName: "Bob", discordTag: "bob" },
+      ),
+    ).rejects.toThrow("I cannot find your details in the payout sheet");
+    expect(persist).not.toHaveBeenCalled();
+    expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+  });
+  it("rejects payout operations when no worksheet is configured", async () => {
+    const persist = jest
+      .fn<(status: string) => Promise<void>>()
+      .mockResolvedValue();
+    await expect(
+      transferPayoutTip("unmapped", "alice", "bob", 100, "tip", persist),
+    ).rejects.toThrow("No payout worksheet is configured");
+    await expect(
+      releasePayoutShares("unmapped", "alice", "all"),
+    ).rejects.toThrow("No payout worksheet is configured");
+    await expect(
+      hideCompletedPayoutColumns({} as never, "unmapped"),
+    ).rejects.toThrow("No payout worksheet is configured");
+    expect(readPayoutSpreadsheet).not.toHaveBeenCalled();
+    expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+    expect(persist).not.toHaveBeenCalled();
+  });
+  it("rejects an empty release without writing to Sheets", async () => {
+    readPayoutSpreadsheet.mockResolvedValue(grid());
+    await expect(
+      releasePayoutShares("499171225046876170", "alice", "all"),
+    ).rejects.toThrow("There are no ready shares to release");
     expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
   });
   it("records a definitively rejected tip without blocking the queue", async () => {
@@ -1640,6 +1771,43 @@ describe("payout Sheets synchronization", () => {
     expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { status: "pending" as const, deliveryIncomplete: false },
+    { status: "synced" as const, deliveryIncomplete: true },
+  ])(
+    "rejects incomplete exports before any finalization write",
+    async (state) => {
+      const incomplete = { ...snapshot(), ...state };
+      await expect(
+        finalizePayoutExport(
+          "FSN 2026",
+          "499171225046876170",
+          "thread",
+          incomplete,
+          "ready",
+        ),
+      ).rejects.toThrow("managed payout export is not ready for finalization");
+      expect(readPayoutSpreadsheet).not.toHaveBeenCalled();
+      expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+    },
+  );
+
+  it("blocks finalization of another thread after an uncertain export write", async () => {
+    writePayoutSpreadsheet.mockRejectedValueOnce(new Error("connection reset"));
+    await syncPayoutExport(guild() as never, "thread");
+    const synced = { ...snapshot(), status: "synced" as const };
+    await expect(
+      finalizePayoutExport(
+        "FSN 2026",
+        "499171225046876170",
+        "other-thread",
+        synced,
+        "ready",
+      ),
+    ).rejects.toThrow("retry that payout before finalizing another export");
+    expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(1);
+  });
+
   it("finalizes by exact metadata and never retries an uncertain status write", async () => {
     const managedSnapshot = snapshot();
     managedSnapshot.status = "synced";
@@ -2613,6 +2781,31 @@ describe("payout Sheets synchronization", () => {
     expect(editStarter).toHaveBeenCalledTimes(2);
     expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    [{ isThread: () => false }, "payout thread is unavailable"],
+    [
+      { isThread: () => true, fetchStarterMessage: async () => null },
+      "payout starter post is unavailable",
+    ],
+  ])(
+    "retains a successful Sheets sync when the payout post is unavailable",
+    async (channel, detail) => {
+      const currentGuild = guild();
+      const unavailableGuild = {
+        ...currentGuild,
+        channels: { fetch: jest.fn(async () => channel) },
+      };
+      const result = await syncPayoutExport(
+        unavailableGuild as never,
+        "thread",
+      );
+      expect(result).toContain("Google Sheets updated");
+      expect(result).toContain(detail);
+      expect(entry.sheetsSync?.status).toBe("synced");
+      expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("does not edit a starter that already contains the destination", async () => {
     const content =

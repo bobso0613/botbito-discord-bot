@@ -4,7 +4,9 @@ import { COOLDOWN_INSTANCE_TYPES } from "../constants/cooldowns.js";
 import type { GuildSchedule } from "../types/guild-schedule.js";
 
 const getActiveGuildSchedules =
-  jest.fn<typeof import("../services/guild-schedule.service.js").getActiveGuildSchedules>();
+  jest.fn<
+    typeof import("../services/guild-schedule.service.js").getActiveGuildSchedules
+  >();
 const source = { categoryIds: ["category"], scheduleTextChannelIds: [] };
 const tower = COOLDOWN_INSTANCE_TYPES[0];
 const cellar = COOLDOWN_INSTANCE_TYPES[1];
@@ -35,6 +37,87 @@ const { mergeGuildCooldownCounts, myCooldowsCommand, sendMyCooldowns } =
   await import("./mycooldowns.command.js");
 
 describe("my cooldowns command", () => {
+  it("includes unclassified counts while omitting absent configured counts", () => {
+    const type = { name: "Run", keywords: [], maxAttempts: 1, emoji: "x" };
+    const result = mergeGuildCooldownCounts([
+      {
+        instanceTypes: [type],
+        counts: new Map([["Others", { type: null, count: 2 }]]),
+      },
+      {
+        instanceTypes: [],
+        counts: new Map([["Others", { type: null, count: 3 }]]),
+      },
+    ]);
+    expect(result.get("Others")).toEqual({ type: null, count: 5 });
+    expect(result.has("Run")).toBe(false);
+  });
+
+  it.each([null, "first"])(
+    "renders when guild membership is unavailable (guildId=%s)",
+    async (guildId) => {
+      const interaction = {
+        guildId,
+        user: { id: "user" },
+        deferReply: jest.fn(),
+        editReply: jest.fn(),
+        client: {
+          guilds: {
+            cache: new Map([
+              [
+                "first",
+                {
+                  id: "first",
+                  members: {
+                    fetch: jest.fn(async () => {
+                      throw new Error("not a member");
+                    }),
+                  },
+                },
+              ],
+            ]),
+          },
+        },
+      };
+      await sendMyCooldowns(interaction as never, true);
+      expect(interaction.deferReply).toHaveBeenCalledWith({});
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({ embeds: [expect.anything()] }),
+      );
+    },
+  );
+
+  it("skips a guild with no configured source categories or announcement channels", async () => {
+    const oldCategories = source.categoryIds;
+    source.categoryIds = [];
+    const interaction = {
+      guildId: "first",
+      user: { id: "user" },
+      deferReply: jest.fn(),
+      editReply: jest.fn(),
+      client: {
+        guilds: {
+          cache: new Map([
+            [
+              "first",
+              {
+                id: "first",
+                members: { fetch: jest.fn(async () => ({ id: "user" })) },
+              },
+            ],
+          ]),
+        },
+      },
+    };
+    getActiveGuildSchedules.mockClear();
+    try {
+      await sendMyCooldowns(interaction as never);
+      expect(getActiveGuildSchedules).not.toHaveBeenCalled();
+      expect(interaction.deferReply).toHaveBeenCalledWith({ flags: 64 });
+    } finally {
+      source.categoryIds = oldCategories;
+    }
+  });
   it("merges exact aliases transitively across guilds without fuzzy matches", () => {
     const firstType = {
       name: "Old Glast Heim",
@@ -130,13 +213,11 @@ describe("my cooldowns command", () => {
                 id,
                 name: id,
                 members: {
-                  fetch: jest
-                    .fn()
-                    .mockResolvedValue({
-                      id: "user",
-                      displayName: `${id} nickname`,
-                      user: { username: "alice" },
-                    } as never),
+                  fetch: jest.fn().mockResolvedValue({
+                    id: "user",
+                    displayName: `${id} nickname`,
+                    user: { username: "alice" },
+                  } as never),
                 },
               },
             ]),

@@ -72,6 +72,8 @@ const {
   SIGNUP_MODAL_SWAP_ID,
 } = await import("./signup.command.js");
 const { DISCORD_SETTINGS } = await import("../config/discord-settings.js");
+const { pendingNoteUsers } =
+  await import("../services/signup-setup.service.js");
 
 const changeCommand = signupCommands.find(
   (command) => command.data.name === "change",
@@ -266,6 +268,233 @@ describe("/add guild display names", () => {
       }
     },
   );
+});
+
+describe("signup sheet configuration validation", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    getSignupSheet.mockResolvedValue(buildSheet());
+  });
+
+  it.each([
+    ["setpic", "url", "ftp://image", "http(s) image URL"],
+    ["color", "hexcodecolor", "xyz", "six-digit hex color"],
+    ["setservertimezone", "timezone", "Mars", "server timezone"],
+  ])(
+    "rejects invalid %s values",
+    async (commandName, option, value, message) => {
+      const command = signupCommands.find(
+        (candidate) => candidate.data.name === commandName,
+      )!;
+      const interaction = createInteraction();
+      interaction.options.getString.mockImplementation((name: string) =>
+        name === option ? value : null,
+      );
+      await command.execute(interaction as never);
+      expect(interaction.followUp).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining(message),
+          flags: MessageFlags.Ephemeral,
+        }),
+      );
+      expect(saveSignupSheet).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [
+      "setpic",
+      "url",
+      "https://example.com/image.png",
+      "thumbnailUrl",
+      "https://example.com/image.png",
+    ],
+    ["color", "hexcodecolor", "#00b0f4", "color", 0x00b0f4],
+    ["setservertimezone", "timezone", "GMT+8", "serverTimezone", "GMT+8"],
+  ])(
+    "saves valid %s values",
+    async (commandName, option, value, field, expected) => {
+      const command = signupCommands.find(
+        (candidate) => candidate.data.name === commandName,
+      )!;
+      const interaction = createInteraction();
+      interaction.options.getString.mockImplementation((name: string) =>
+        name === option ? value : null,
+      );
+      await command.execute(interaction as never);
+      expect(saveSignupSheet).toHaveBeenCalledWith(
+        expect.objectContaining({ [field]: expected }),
+      );
+    },
+  );
+
+  it.each(["roster", "schedule", "all"])(
+    "clears only the requested %s data",
+    async (which) => {
+      const sheet = buildSheet({ timestamp: 123, scheduleTimezone: "GMT+8" });
+      getSignupSheet.mockResolvedValue(sheet);
+      const command = signupCommands.find(
+        (candidate) => candidate.data.name === "clear",
+      )!;
+      const interaction = createInteraction();
+      interaction.options.getString.mockReturnValue(which);
+      await command.execute(interaction as never);
+      const saved = saveSignupSheet.mock.calls[0]![0] as SignupSheet;
+      expect(saved.slots[0]!.signupUserId).toBe(
+        which === "schedule" ? "user-1" : null,
+      );
+      expect(saved.timestamp).toBe(which === "roster" ? 123 : null);
+    },
+  );
+
+  it("refuses roster changes by a user outside the roster", async () => {
+    const interaction = {
+      ...createInteraction(),
+      user: { id: "outsider", displayName: "Outsider" },
+      options: { getSubcommand: jest.fn().mockReturnValue("roster") },
+    };
+    await changeCommand.execute(interaction as never);
+    expect(interaction.reply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining("Only the organizer or players"),
+        flags: MessageFlags.Ephemeral,
+      }),
+    );
+  });
+
+  it("rejects signup commands outside a guild", async () => {
+    const interaction = { ...createInteraction(), guildId: null };
+    await changeCommand.execute(interaction as never);
+    expect(interaction.reply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: "Signup sheets can only be used in a server text channel.",
+        flags: MessageFlags.Ephemeral,
+      }),
+    );
+  });
+
+  it("reopens the complete party setup for a roster member", async () => {
+    const interaction = {
+      ...createInteraction(),
+      options: { getSubcommand: jest.fn().mockReturnValue("all") },
+      showModal: jest.fn(),
+    };
+    await changeCommand.execute(interaction as never);
+    expect(interaction.showModal).toHaveBeenCalledTimes(1);
+  });
+
+  it("changes an explicitly selected role and rejects missing positions", async () => {
+    const interaction = {
+      ...createInteraction(),
+      options: {
+        getSubcommand: jest.fn().mockReturnValue("role"),
+        getInteger: jest.fn().mockReturnValue(2),
+        getString: jest.fn().mockReturnValue("Healer"),
+      },
+    };
+    await changeCommand.execute(interaction as never);
+    expect(saveSignupSheet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        slots: expect.arrayContaining([
+          expect.objectContaining({ number: 2, role: "Healer" }),
+        ]),
+      }),
+    );
+    interaction.options.getInteger.mockReturnValue(99);
+    await changeCommand.execute(interaction as never);
+    expect(interaction.reply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: "That slot does not exist.",
+        flags: MessageFlags.Ephemeral,
+      }),
+    );
+  });
+
+  it("rejects a role change when the slot disappears before saving", async () => {
+    getSignupSheet
+      .mockResolvedValueOnce(buildSheet())
+      .mockResolvedValueOnce(buildSheet({ slots: [] }));
+    const interaction = {
+      ...createInteraction(),
+      options: {
+        getSubcommand: jest.fn().mockReturnValue("role"),
+        getInteger: jest.fn().mockReturnValue(1),
+        getString: jest.fn().mockReturnValue("Healer"),
+      },
+    };
+    await changeCommand.execute(interaction as never);
+    expect(interaction.followUp).toHaveBeenCalledWith(
+      expect.objectContaining({ content: "That slot does not exist." }),
+    );
+    expect(saveSignupSheet).not.toHaveBeenCalled();
+  });
+});
+
+describe("signup note messages", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    pendingNoteUsers.clear();
+    pendingRosterUsers.clear();
+  });
+
+  it.each([
+    ["  Bring potions  ", "Bring potions", "has added a note"],
+    ["REMOVE", null, "has removed a note"],
+    ["   ", null, "has removed a note"],
+  ])(
+    "saves note content %j and publishes a notice",
+    async (content, expected, notice) => {
+      getSignupSheet.mockResolvedValue(buildSheet({ notes: "Old note" }));
+      pendingNoteUsers.set("guild-1:channel-1", "user-1");
+      const message = {
+        guildId: "guild-1",
+        channelId: "channel-1",
+        author: { id: "user-1", bot: false, displayName: "Alice" },
+        guild: { name: "Guild", iconURL: () => null },
+        content,
+        reply: jest.fn(async () => ({ id: "new-message" })),
+      };
+      await handleSignupRosterMessage(message as never);
+      expect(saveSignupSheet).toHaveBeenCalledWith(
+        expect.objectContaining({ notes: expected }),
+      );
+      expect(message.reply).toHaveBeenCalledWith(
+        expect.objectContaining({ content: expect.stringContaining(notice) }),
+      );
+      expect(pendingNoteUsers.has("guild-1:channel-1")).toBe(false);
+    },
+  );
+
+  it("reports a deleted sheet and consumes the pending note", async () => {
+    getSignupSheet.mockResolvedValue(null);
+    pendingNoteUsers.set("guild-1:channel-1", "user-1");
+    const message = {
+      guildId: "guild-1",
+      channelId: "channel-1",
+      author: { id: "user-1", bot: false },
+      content: "note",
+      reply: jest.fn(),
+    };
+    await handleSignupRosterMessage(message as never);
+    expect(message.reply).toHaveBeenCalledWith(
+      expect.stringContaining("There is no signup sheet"),
+    );
+    expect(pendingNoteUsers.has("guild-1:channel-1")).toBe(false);
+  });
+
+  it("ignores a note sent by someone other than its owner", async () => {
+    pendingNoteUsers.set("guild-1:channel-1", "user-1");
+    const message = {
+      guildId: "guild-1",
+      channelId: "channel-1",
+      author: { id: "other", bot: false },
+      content: "note",
+      reply: jest.fn(),
+    };
+    await handleSignupRosterMessage(message as never);
+    expect(message.reply).not.toHaveBeenCalled();
+    expect(pendingNoteUsers.get("guild-1:channel-1")).toBe("user-1");
+  });
 });
 
 describe("/setinstancetype", () => {

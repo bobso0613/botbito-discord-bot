@@ -450,6 +450,19 @@ describe("signup-sheet utils", () => {
   });
 
   describe("parseTimeShift", () => {
+    it.each([
+      "next fortnight",
+      "maybe hours",
+      "0.25 hours",
+      `${"9".repeat(400)} hours`,
+    ])("rejects an invalid or unsafe shift %s", (value) =>
+      expect(parseTimeShift(value)).toBeNull(),
+    );
+
+    it("normalizes minute abbreviations and negative half increments", () => {
+      expect(parseTimeShift("2 mins")).toBe(120);
+      expect(parseTimeShift("-.5 hours")).toBe(-1800);
+    });
     it("returns null for an invalid value", () => {
       expect(parseTimeShift("not a shift")).toBeNull();
     });
@@ -465,6 +478,19 @@ describe("signup-sheet utils", () => {
   });
 
   describe("isUserInRosterOrOrganizer", () => {
+    it("matches legacy roster and reserve entries by display name", () => {
+      const sheet = buildSheet([buildSlot({ signupDisplayName: "**Alice**" })]);
+      expect(
+        isUserInRosterOrOrganizer(sheet, { id: "alice", username: "Alice" }),
+      ).toBe(true);
+      sheet.slots = [];
+      sheet.reserves = [
+        { userId: "old-id", displayName: "Bob", charNote: null },
+      ];
+      expect(
+        isUserInRosterOrOrganizer(sheet, { id: "bob", globalName: "Bob" }),
+      ).toBe(true);
+    });
     it("returns true when the user matches the organizerId", () => {
       const sheet = buildSheet([]);
       sheet.organizerId = "organizer-123";
@@ -528,6 +554,14 @@ describe("signup-sheet utils", () => {
   });
 
   describe("ExpiringMap", () => {
+    it("prunes expired entries when measuring size without first reading them", () => {
+      const map = new ExpiringMap<string, string>(-100);
+      map.set("expired", "value");
+      map.set("active", "value", 5000);
+      expect(map.size).toBe(1);
+      expect(map.has("expired")).toBe(false);
+      expect(map.get("active")).toBe("value");
+    });
     it("stores and retrieves non-expired entries", () => {
       const map = new ExpiringMap<string, string>(5000);
       map.set("key-1", "val-1");

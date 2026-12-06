@@ -6,6 +6,9 @@ import {
   INSTANCE_TYPE_NONE_VALUE,
   SIGNUP_CANCEL_SETUP_BUTTON_ID,
   SIGNUP_INSTANCE_TYPE_BACK_BUTTON_ID,
+  SETUP_MODAL_ID,
+  CHANGE_ALL_MODAL_ID,
+  SIGNUP_MODAL_ADD_ID,
 } from "../constants/signup.js";
 import type { SignupSheet } from "../types/signup-sheet.js";
 import {
@@ -16,9 +19,16 @@ import {
   handleSignupInstanceTypeBackButton,
   handleSignupInstanceTypeSelect,
   handleSignupRosterButton,
+  handleSignupEditPartySetupButton,
+  handleSignupRosterMessage,
+  handleSignupModal,
+  handleSignupCancelSetupButton,
+  handleSignupAddConfirmButton,
+  handleSignupAddCancelButton,
   parseSetup,
   pendingRosterUsers,
   pendingSetupDrafts,
+  pendingSetupSnapshots,
   showSetup,
 } from "./signup-setup.service.js";
 
@@ -75,6 +85,7 @@ const createModalInteraction = (values: Record<string, string>) =>
 describe("signup setup service", () => {
   beforeEach(() => {
     pendingSetupDrafts.clear();
+    pendingSetupSnapshots.clear();
     pendingRosterUsers.clear();
   });
 
@@ -136,6 +147,192 @@ describe("signup setup service", () => {
         (button) => (button.data as { label?: string }).label,
       ),
     ).toEqual(["Cancel"]);
+  });
+
+  it.each([
+    handleSignupRosterButton,
+    handleSignupEditPartySetupButton,
+    handleSignupInstanceTypeButton,
+    handleSignupInstanceTypeBackButton,
+    handleSignupInstanceTypeSelect,
+    handleSignupCancelSetupButton,
+  ])("rejects setup controls belonging to another user", async (handler) => {
+    pendingSetupDrafts.set("guild-id:channel-id", createSheet());
+    pendingRosterUsers.set("guild-id:channel-id", "organizer-id");
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      user: { id: "other" },
+      reply: jest.fn(),
+    };
+    await handler(interaction as never);
+    expect(interaction.reply).toHaveBeenCalledWith({
+      content: "This roster setup expired or belongs to another user.",
+      flags: MessageFlags.Ephemeral,
+    });
+  });
+
+  it.each([
+    handleSignupRosterButton,
+    handleSignupEditPartySetupButton,
+    handleSignupInstanceTypeButton,
+    handleSignupInstanceTypeBackButton,
+    handleSignupInstanceTypeSelect,
+    handleSignupCancelSetupButton,
+    handleSignupAddConfirmButton,
+    handleSignupAddCancelButton,
+  ])("ignores setup controls outside a guild", async (handler) => {
+    const interaction = {
+      guildId: null,
+      channelId: "channel-id",
+      reply: jest.fn(),
+    };
+    await handler(interaction as never);
+    expect(interaction.reply).not.toHaveBeenCalled();
+  });
+
+  it("reopens a setup draft for its owner", async () => {
+    pendingSetupDrafts.set("guild-id:channel-id", createSheet());
+    pendingRosterUsers.set("guild-id:channel-id", "organizer-id");
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      user: { id: "organizer-id" },
+      showModal: jest.fn(),
+    };
+    await handleSignupEditPartySetupButton(interaction as never);
+    expect(interaction.showModal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ custom_id: "signup-change-all" }),
+      }),
+    );
+  });
+
+  it("reports invalid setup modal values and invalid TBC text", async () => {
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      customId: SETUP_MODAL_ID,
+      user: {
+        id: "organizer-id",
+        displayName: "Organizer",
+        displayAvatarURL: jest.fn(),
+      },
+      fields: { getTextInputValue: jest.fn(() => "") },
+      deferReply: jest.fn(),
+      editReply: jest.fn(),
+      reply: jest.fn(),
+    };
+    await handleSignupModal(interaction as never);
+    expect(interaction.editReply).toHaveBeenCalledWith(expect.any(String));
+    interaction.customId = SIGNUP_MODAL_ADD_ID;
+    interaction.fields.getTextInputValue.mockReturnValue("maybe");
+    await handleSignupModal(interaction as never);
+    expect(interaction.reply).toHaveBeenCalledWith({
+      content: "TBC must be true, false, yes, no, 1, 0, or tbc.",
+      flags: MessageFlags.Ephemeral,
+    });
+  });
+
+  it("creates a pending setup draft from a valid modal submission", async () => {
+    const values: Record<string, string> = {
+      title: "New Run",
+      datetime: "TBD",
+      timezone: "GMT",
+      parties: "1",
+      sizes: "2",
+    };
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      customId: SETUP_MODAL_ID,
+      user: {
+        id: "organizer-id",
+        displayName: "Organizer",
+        displayAvatarURL: () => "https://example.com/avatar.png",
+      },
+      fields: { getTextInputValue: (name: string) => values[name] ?? "" },
+      deferReply: jest.fn(),
+      editReply: jest.fn(),
+    };
+    await handleSignupModal(interaction as never);
+    expect(pendingSetupDrafts.get("guild-id:channel-id")).toMatchObject({
+      title: "New Run",
+      partySizes: [2],
+    });
+    expect(pendingRosterUsers.get("guild-id:channel-id")).toBe("organizer-id");
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      expect.objectContaining({ components: [expect.anything()] }),
+    );
+  });
+
+  it("reopens a pending draft without losing its organizer", async () => {
+    const sheet = createSheet();
+    pendingSetupDrafts.set("guild-id:channel-id", sheet);
+    const values: Record<string, string> = {
+      title: "Renamed Run",
+      datetime: "TBD",
+      timezone: "GMT",
+      parties: "1",
+      sizes: "2",
+    };
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      customId: CHANGE_ALL_MODAL_ID,
+      user: {
+        id: "editor",
+        displayName: "Editor",
+        displayAvatarURL: () => "https://example.com/editor.png",
+      },
+      fields: { getTextInputValue: (name: string) => values[name] ?? "" },
+      deferReply: jest.fn(),
+      editReply: jest.fn(),
+    };
+    await handleSignupModal(interaction as never);
+    expect(pendingSetupDrafts.get("guild-id:channel-id")).toMatchObject({
+      title: "Renamed Run",
+      organizerId: "organizer-id",
+      organizerName: "Organizer",
+    });
+  });
+
+  it("reports an expired pending setup cancellation to its owner", async () => {
+    pendingRosterUsers.set("guild-id:channel-id", "organizer-id");
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      user: { id: "organizer-id" },
+      deferUpdate: jest.fn(),
+      editReply: jest.fn(),
+    };
+    await handleSignupCancelSetupButton(interaction as never);
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining("no longer pending"),
+      }),
+    );
+  });
+
+  it("rejects invalid pending roster text and ignores unrelated messages", async () => {
+    const key = "guild-id:channel-id";
+    pendingRosterUsers.set(key, "organizer-id");
+    pendingSetupDrafts.set(key, createSheet());
+    const message = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      author: { id: "organizer-id", bot: false },
+      content: "not a roster",
+      reply: jest.fn(),
+    };
+    await handleSignupRosterMessage(message as never);
+    expect(message.reply).toHaveBeenCalledWith(
+      expect.stringContaining("Roster lines must be continuous"),
+    );
+    message.reply.mockClear();
+    message.author.bot = true;
+    await handleSignupRosterMessage(message as never);
+    expect(message.reply).not.toHaveBeenCalled();
   });
 
   it("preselects the current instance type in the setup menu", () => {
@@ -394,6 +591,19 @@ describe("signup setup service", () => {
     expect(partyCountField).toMatchObject({
       component: expect.objectContaining({ value: "10", max_length: 2 }),
     });
+  });
+
+  it("shows a blank creation modal when no setup exists", async () => {
+    const interaction = { showModal: jest.fn() };
+    await showSetup(interaction as never);
+    expect(interaction.showModal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          custom_id: SETUP_MODAL_ID,
+          title: "Create signup sheet",
+        }),
+      }),
+    );
   });
 
   it("requires a valid scheduled time when creating a new sheet", () => {

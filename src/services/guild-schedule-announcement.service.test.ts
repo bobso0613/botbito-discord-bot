@@ -45,6 +45,7 @@ const {
   isIdentifierAnnounced,
   isTitleChangeConfirmed,
   registerGuildScheduleAnnouncementListener,
+  publishGuildScheduleAnnouncement,
   refreshGuildScheduleAfterSignupSave,
 } = await import("./guild-schedule-announcement.service.js");
 
@@ -348,6 +349,162 @@ describe("isGuildScheduleChangeMessage", () => {
       getGuildScheduleRefreshTrigger(
         createMessage({ timestamp: "1799181000" }),
         { ...createMessage(), embeds: [] } as unknown as Message,
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it("ignores unrelated messages and unscheduled new messages", async () => {
+    await expect(
+      getGuildScheduleRefreshTrigger(createMessage({ authorId: "other" })),
+    ).resolves.toBeUndefined();
+    const message = {
+      ...createMessage({ timestamp: null }),
+      embeds: [],
+    } as unknown as Message;
+    await expect(
+      getGuildScheduleRefreshTrigger(message),
+    ).resolves.toBeUndefined();
+  });
+
+  it("detects a new timestamp by comparing prior schedule bot messages", async () => {
+    const prior = {
+      ...createMessage({ timestamp: "1799177400" }),
+      id: "old",
+      createdTimestamp: 1,
+    };
+    const message = {
+      ...createMessage({ timestamp: "1799181000" }),
+      id: "new",
+      channel: {
+        isTextBased: () => true,
+        parentId: categoryId,
+        id: "source-channel-id",
+        messages: {
+          fetch: jest.fn(async () => new Collection([["old", prior]])),
+        },
+      },
+    } as unknown as Message;
+    await expect(getGuildScheduleRefreshTrigger(message)).resolves.toEqual({
+      type: "timestamp-change",
+      from: "1799177400",
+      to: "1799181000",
+    });
+  });
+
+  it("recognizes a cleared schedule from a previous timestamp", async () => {
+    await expect(
+      getGuildScheduleRefreshTrigger(
+        createMessage({ timestamp: null }),
+        createMessage({ timestamp: "1799177400" }),
+      ),
+    ).resolves.toEqual({
+      type: "timestamp-change",
+      from: "1799177400",
+      to: null,
+    });
+  });
+
+  it("confirms a changed cached title only when its old title is announced", async () => {
+    const guild = {
+      channels: {
+        fetch: jest.fn(async () => ({
+          type: ChannelType.GuildText,
+          messages: {
+            fetch: jest.fn(async () => ({
+              first: () => ({
+                embeds: [{ description: "Monday Sealed Shrine", fields: [] }],
+              }),
+            })),
+          },
+        })),
+      },
+    };
+    const next = {
+      ...createMessage({ title: "Tuesday Shrine" }),
+      guild,
+    } as unknown as Message;
+    const previous = createMessage({ title: "Monday Sealed Shrine" });
+    await expect(isTitleChangeConfirmed(next, previous)).resolves.toBe(true);
+    await expect(
+      getGuildScheduleRefreshTrigger(next, previous),
+    ).resolves.toEqual({
+      type: "title-change",
+      from: "Monday Sealed Shrine",
+      to: "Tuesday Shrine",
+    });
+    await expect(isTitleChangeConfirmed(next, next)).resolves.toBe(false);
+  });
+
+  it("rejects title refreshes lacking a title, guild, or configured source", async () => {
+    const message = createMessage();
+    await expect(isTitleChangeConfirmed(message)).resolves.toBe(false);
+    const guild = { channels: { fetch: jest.fn() } };
+    await expect(
+      isTitleChangeConfirmed({ ...message, guild, embeds: [] } as never),
+    ).resolves.toBe(false);
+    await expect(
+      isTitleChangeConfirmed({
+        ...message,
+        guild,
+        guildId: "unconfigured",
+      } as never),
+    ).resolves.toBe(false);
+    expect(guild.channels.fetch).not.toHaveBeenCalled();
+  });
+
+  it("ignores irrelevant or unannounced channel renames", async () => {
+    const listeners = new Map<string, (...args: never[]) => void>();
+    registerGuildScheduleAnnouncementListener({
+      on: jest.fn((event: string, handler: (...args: never[]) => void) =>
+        listeners.set(event, handler),
+      ),
+    } as never);
+    const channelFetch = jest.fn(async (_channelId: string) => ({
+      type: ChannelType.GuildText,
+      messages: {
+        fetch: jest.fn(async () => ({
+          first: () => ({
+            embeds: [{ description: "Another run", fields: [] }],
+          }),
+        })),
+      },
+    }));
+    const oldChannel = { type: ChannelType.GuildText, name: "old", guildId };
+    const newChannel = {
+      type: ChannelType.GuildText,
+      name: "new",
+      guildId,
+      parentId: categoryId,
+      id: "source-channel-id",
+      guild: { channels: { fetch: channelFetch } },
+    };
+    const listener = listeners.get("channelUpdate")!;
+    listener(
+      oldChannel as never,
+      { ...newChannel, type: ChannelType.GuildVoice } as never,
+    );
+    listener(oldChannel as never, { ...newChannel, name: "old" } as never);
+    listener(
+      oldChannel as never,
+      { ...newChannel, parentId: "other" } as never,
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(channelFetch).not.toHaveBeenCalled();
+    listener(oldChannel as never, newChannel as never);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(channelFetch).toHaveBeenCalledWith(scheduleTextChannelId);
+  });
+
+  it("skips schedule publication when no bot member can be resolved", async () => {
+    const guild = { members: { me: null }, client: { user: null } };
+    await expect(
+      publishGuildScheduleAnnouncement(
+        guild as never,
+        [],
+        [],
+        [],
+        undefined,
+        {} as never,
       ),
     ).resolves.toBeUndefined();
   });

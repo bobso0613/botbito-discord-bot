@@ -87,6 +87,7 @@ const writeTipLedger = async (
  * @throws For self-tips, duplicate interactions, unresolved prior tips, invalid sheet data,
  * insufficient shares, persistence failures or unconfirmed Sheets writes.
  * Pending or uncertain ledger entries require administrator reconciliation before another tip.
+ * The sender must have a payout row; missing recipient rows are created in the guild and Combined sheets.
  */
 export const giveTip = async (
   guildId: string,
@@ -133,6 +134,11 @@ export const giveTip = async (
       }
       entry.status = status;
       await writeTipLedger(guildId, records);
+    },
+    {
+      userId: toUser.id,
+      displayName: toUser.displayName,
+      discordTag: toUser.discordTag,
     },
   );
 };
