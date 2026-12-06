@@ -401,6 +401,9 @@ type CombinedXlookup = {
   startRow?: number;
   endRow?: number;
   lookupRange: CombinedLookupRange;
+  resultRange: CombinedLookupRange;
+  tagReference: string;
+  wrapped: boolean;
 };
 
 type CombinedLookup = CombinedVlookup | CombinedXlookup;
@@ -449,13 +452,14 @@ const parseCombinedLookupRange = (
 const parseCombinedXlookup = (
   expression: string,
   formulaRow: number,
+  wrapped: boolean,
 ): CombinedXlookup | undefined => {
-  const match = /^XLOOKUP\(\s*\$?A(\d+)\s*,([^,]+),([^,]+),\s*0\s*\)$/i.exec(
+  const match = /^XLOOKUP\(\s*(\$?A)(\d+)\s*,([^,]+),([^,]+),\s*0\s*\)$/i.exec(
     expression,
   );
-  if (!match || Number(match[1]) !== formulaRow) return undefined;
-  const lookup = parseCombinedLookupRange(match[2]!);
-  const result = parseCombinedLookupRange(match[3]!);
+  if (!match || Number(match[2]) !== formulaRow) return undefined;
+  const lookup = parseCombinedLookupRange(match[3]!);
+  const result = parseCombinedLookupRange(match[4]!);
   if (
     !lookup ||
     lookup.worksheet.toLowerCase() !== result?.worksheet.toLowerCase() ||
@@ -472,6 +476,9 @@ const parseCombinedXlookup = (
     startRow: lookup.startRow,
     endRow: lookup.endRow,
     lookupRange: lookup,
+    resultRange: result,
+    tagReference: `${match[1]}${match[2]}`,
+    wrapped,
   };
 };
 
@@ -503,7 +510,7 @@ const parseCombinedLookup = (
   const wrapper = unwrapCombinedLookup(formula.slice(1).trim());
   if (!wrapper) return undefined;
   const unwrapped = wrapper.expression;
-  const xlookup = parseCombinedXlookup(unwrapped, formulaRow);
+  const xlookup = parseCombinedXlookup(unwrapped, formulaRow, wrapper.wrapped);
   if (xlookup) {
     return worksheet == null ||
       xlookup.worksheet.toLowerCase() === worksheet.toLowerCase()
@@ -595,6 +602,7 @@ const formulaReferencesWorksheet = (
 const rewriteCombinedLookup = (
   lookup: CombinedVlookup,
   insertions: number[],
+  endRow = lookup.endRow,
 ): string => {
   let startColumn = lookup.startColumn;
   let endColumn = lookup.endColumn;
@@ -606,9 +614,22 @@ const rewriteCombinedLookup = (
   }
   const index = targetColumn - startColumn + 1;
   const start = `${lookup.start.absoluteColumn}${payoutColumnLabel(startColumn)}${lookup.start.absoluteRow}${lookup.startRow ?? ""}`;
-  const end = `${lookup.end.absoluteColumn}${payoutColumnLabel(endColumn)}${lookup.end.absoluteRow}${lookup.endRow ?? ""}`;
+  const end = `${lookup.end.absoluteColumn}${payoutColumnLabel(endColumn)}${lookup.end.absoluteRow}${endRow ?? ""}`;
   const formula = `VLOOKUP(${lookup.tagReference},${lookup.sheetReference}!${start}:${end},${index},FALSE)`;
   return lookup.wrapped ? `=IFERROR(${formula},0)` : `=${formula}`;
+};
+
+const rewriteCombinedXlookup = (
+  lookup: CombinedXlookup,
+  endRow: number,
+): string => {
+  const range = (reference: CombinedLookupRange): string => {
+    const start = `${reference.start.absoluteColumn}${payoutColumnLabel(reference.startColumn)}${reference.start.absoluteRow}${reference.startRow ?? ""}`;
+    const end = `${reference.end.absoluteColumn}${payoutColumnLabel(reference.endColumn)}${reference.end.absoluteRow}${endRow}`;
+    return `${reference.sheetReference}!${start}:${end}`;
+  };
+  const expression = `XLOOKUP(${lookup.tagReference},${range(lookup.lookupRange)},${range(lookup.resultRange)},0)`;
+  return lookup.wrapped ? `=IFERROR(${expression},0)` : `=${expression}`;
 };
 
 const combinedLookupAdjustments = (
@@ -618,6 +639,7 @@ const combinedLookupAdjustments = (
   requiredGuildRow: number,
   insertions: number[],
   guildGrid: Grid,
+  extendedGuildRow?: number,
 ): Request[] => {
   const requests: Request[] = [];
   grid.forEach((cells, row) => {
@@ -645,13 +667,30 @@ const combinedLookupAdjustments = (
             `Combined ${payoutColumnLabel(column)}${row + 1} must look up a Discord column in the payout worksheet.`,
           );
         }
+        if (
+          lookup.endRow != null &&
+          extendedGuildRow != null &&
+          lookup.endRow < extendedGuildRow
+        ) {
+          requests.push(
+            cellUpdate(sheet.properties!.sheetId!, row, column, {
+              userEnteredValue: {
+                formulaValue: rewriteCombinedXlookup(lookup, extendedGuildRow),
+              },
+            }),
+          );
+        }
         return;
       }
-      if (insertions.length) {
+      const endRow =
+        lookup.endRow != null && extendedGuildRow != null
+          ? Math.max(lookup.endRow, extendedGuildRow)
+          : lookup.endRow;
+      if (insertions.length || endRow !== lookup.endRow) {
         requests.push(
           cellUpdate(sheet.properties!.sheetId!, row, column, {
             userEnteredValue: {
-              formulaValue: rewriteCombinedLookup(lookup, insertions),
+              formulaValue: rewriteCombinedLookup(lookup, insertions, endRow),
             },
           }),
         );
@@ -2907,15 +2946,36 @@ const planTipRecipientRows = (
       throw new Error("Combined worksheet not found.");
     const guildRows = addMembers(sheet, grid, 2, 9, [recipient], { boundary });
     row = guildRows.rows.get(normalizeTag(toTag));
-    const combinedRows = addMembers(
-      combined,
-      sheetGrid(combined),
-      0,
-      2,
-      [recipient],
-      { worksheet, requiredGuildRow: Math.max(...guildRows.rows.values()) + 1 },
+    const combinedGrid = sheetGrid(combined);
+    const existingGuildRow =
+      Math.max(9, ...identityRows(grid, 2, 9).values()) + 1;
+    const requiredGuildRow = Math.max(...guildRows.rows.values()) + 1;
+    const lookupUpdates =
+      requiredGuildRow > existingGuildRow
+        ? combinedLookupAdjustments(
+            combined,
+            combinedGrid,
+            worksheet,
+            existingGuildRow,
+            [],
+            grid,
+            requiredGuildRow,
+          )
+        : [];
+    for (const request of lookupUpdates) {
+      const update = request.updateCells!;
+      combinedGrid[update.start!.rowIndex!]![update.start!.columnIndex!] =
+        update.rows![0]!.values![0]!;
+    }
+    const combinedRows = addMembers(combined, combinedGrid, 0, 2, [recipient], {
+      worksheet,
+      requiredGuildRow,
+    });
+    requests.push(
+      ...guildRows.requests,
+      ...lookupUpdates,
+      ...combinedRows.requests,
     );
-    requests.push(...guildRows.requests, ...combinedRows.requests);
   }
   if (row == null) throw new Error("The recipient has no payout row.");
   return { row, requests };
@@ -2958,7 +3018,7 @@ export const planPayoutTip = (
     senderSheet &&
     !identityRows(sheetGrid(senderSheet), 2, 9).has(normalizeTag(fromTag))
   )
-    throw new Error("I cannot find your details in the payout sheet");
+    throw new Error("I cannot find your details in the payout sheet.");
   const claimable = readPayoutWorksheetClaimable(
     spreadsheet,
     worksheet,

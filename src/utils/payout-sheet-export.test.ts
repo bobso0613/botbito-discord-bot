@@ -680,6 +680,100 @@ describe("payout tip planning", () => {
       rows: [{ values: [{ userEnteredValue: { formulaValue: "=0+100" } }] }],
     });
   });
+  it.each([
+    [
+      "VLOOKUP",
+      "=IFERROR(VLOOKUP($A3,'FSN 2026'!$C$10:$Z$10,8,FALSE),0)",
+      "=IFERROR(VLOOKUP($A3,'FSN 2026'!$C$10:$Z$11,8,FALSE),0)",
+    ],
+    [
+      "XLOOKUP",
+      "=XLOOKUP(A3,'FSN 2026'!$C$10:$C$10,'FSN 2026'!$J$10:$J$10,0)",
+      "=XLOOKUP(A3,'FSN 2026'!$C$10:$C$11,'FSN 2026'!$J$10:$J$11,0)",
+    ],
+  ])(
+    "extends Combined %s ranges before copying the template",
+    (_kind, oldFormula, newFormula) => {
+      const spreadsheet = fixture();
+      spreadsheet.sheets![0]!.data![0]!.rowData![10]!.values = [];
+      spreadsheet.sheets![1]!.data![0]!.rowData![2]!.values![1] =
+        formula(oldFormula);
+      const original = structuredClone(spreadsheet);
+      const plan = planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 100, {
+        userId: "222",
+        displayName: "Bob",
+        discordTag: "bob",
+      });
+      const rewrite = plan.rowUpdates.findIndex(
+        (request) =>
+          request.updateCells?.start?.sheetId === 2 &&
+          request.updateCells.start.rowIndex === 2 &&
+          request.updateCells.start.columnIndex === 1 &&
+          request.updateCells.rows?.[0]?.values?.[0]?.userEnteredValue
+            ?.formulaValue === newFormula,
+      );
+      const copy = plan.rowUpdates.findIndex(
+        (request) =>
+          request.copyPaste?.destination?.sheetId === 2 &&
+          request.copyPaste.pasteType === "PASTE_FORMULA",
+      );
+      expect(rewrite).toBeGreaterThanOrEqual(0);
+      expect(copy).toBeGreaterThan(rewrite);
+      expect(spreadsheet).toEqual(original);
+    },
+  );
+  it("extends all bounded Combined lookups for an existing Combined recipient", () => {
+    const spreadsheet = fixture();
+    spreadsheet.sheets![0]!.data![0]!.rowData![10]!.values = [];
+    const rows = spreadsheet.sheets![1]!.data![0]!.rowData!;
+    rows[2]!.values![1] = formula(
+      "=IFERROR(VLOOKUP($A3,'FSN 2026'!$C$10:$Z$10,8,FALSE),0)",
+    );
+    rows[2]!.values![2] = formula(
+      "=XLOOKUP(A3,'FSN 2026'!C:C,'FSN 2026'!J:J,0)",
+    );
+    rows.push({
+      values: [
+        text("@bob"),
+        formula(
+          "=IFERROR(XLOOKUP($A4,'FSN 2026'!$C$10:$C$10,'FSN 2026'!$J$10:$J$10,0),0)",
+        ),
+      ],
+    });
+    const plan = planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 100, {
+      userId: "222",
+      displayName: "Bob",
+      discordTag: "bob",
+    });
+    const updates = plan.rowUpdates.filter(
+      (request) => request.updateCells?.start?.sheetId === 2,
+    );
+    expect(updates).toHaveLength(2);
+    expect(
+      updates[0]!.updateCells!.rows![0]!.values![0]!.userEnteredValue,
+    ).toEqual({
+      formulaValue: "=IFERROR(VLOOKUP($A3,'FSN 2026'!$C$10:$Z$11,8,FALSE),0)",
+    });
+    expect(
+      updates[1]!.updateCells!.rows![0]!.values![0]!.userEnteredValue,
+    ).toEqual({
+      formulaValue:
+        "=IFERROR(XLOOKUP($A4,'FSN 2026'!$C$10:$C$11,'FSN 2026'!$J$10:$J$11,0),0)",
+    });
+  });
+  it("rejects Combined ranges that already miss an existing participant", () => {
+    const spreadsheet = fixture();
+    spreadsheet.sheets![1]!.data![0]!.rowData![2]!.values![1] = formula(
+      "=IFERROR(VLOOKUP($A3,'FSN 2026'!$C$10:$Z$10,8,FALSE),0)",
+    );
+    expect(() =>
+      planPayoutTip(spreadsheet, "FSN 2026", "alice", "charlie", 100, {
+        userId: "333",
+        displayName: "Charlie",
+        discordTag: "charlie",
+      }),
+    ).toThrow("does not cover the participant rows");
+  });
   it("adds only the missing Combined row for an existing guild recipient", () => {
     const plan = planPayoutTip(fixture(), "FSN 2026", "alice", "bob", 100, {
       userId: "222",
@@ -870,7 +964,7 @@ describe("payout tip planning", () => {
     ).toThrow("yourself");
     expect(() =>
       planPayoutTip(fixture(), "FSN 2026", "missing", "bob", 1),
-    ).toThrow("I cannot find your details in the payout sheet");
+    ).toThrow("I cannot find your details in the payout sheet.");
     expect(() =>
       planPayoutTip(fixture(), "FSN 2026", "alice", "missing", 1),
     ).toThrow("no payout row");
