@@ -32,6 +32,7 @@ const transferPayoutTip = jest.fn(
     persist: (
       status: "pending" | "confirmed" | "rejected" | "uncertain",
     ) => Promise<void>,
+    _recipient?: { userId: string; displayName: string; discordTag: string },
   ) => {
     await persist("pending");
     await persist(outcome);
@@ -72,6 +73,11 @@ beforeEach(() => {
 describe("tip ledger", () => {
   test("stores raw amounts, identity snapshots and UTC dates with two atomic saves", async () => {
     await giveTip("123", "tip1", user("1"), user("2"), 100);
+    expect(transferPayoutTip.mock.calls[0]![6]).toEqual({
+      userId: "2",
+      displayName: "2",
+      discordTag: "2",
+    });
     expect(await readTipLedger("123")).toEqual([
       expect.objectContaining({
         id: "tip1",

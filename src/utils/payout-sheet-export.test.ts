@@ -15,10 +15,14 @@ import {
   planPayoutSheetFinalization,
   planPayoutShareRelease,
   planPayoutTip,
+  assertPayoutTipRecipientRows,
   getPayoutFinalizationColumnName,
   readPayoutFinalizationShareAmounts,
   readPayoutFinalizationTotals,
   readPayoutCombinedShareReadyAmounts,
+  readPayoutReleaseCombinedBalances,
+  readPayoutWorksheetClaimable,
+  planPayoutColumnLink,
   isPayoutSnapshotApplied,
   requiresPayoutIdentityMigration,
   planPayoutSheetExport,
@@ -434,6 +438,52 @@ describe("completed payout columns", () => {
 });
 
 describe("temporary release column", () => {
+  it.each([
+    { sheetId: 2, dimension: "COLUMNS", startIndex: 7, endIndex: 8 },
+    { sheetId: 1, dimension: "ROWS", startIndex: 7, endIndex: 8 },
+    { sheetId: 1, dimension: "COLUMNS", startIndex: 7, endIndex: 9 },
+  ])("rejects temporary markers with an unsafe range: %j", (range) => {
+    const spreadsheet = buildSpreadsheet();
+    for (const row of spreadsheet.sheets![0]!.data![0]!.rowData!)
+      row.values!.splice(7, 0, {});
+    spreadsheet.sheets![0]!.developerMetadata = [
+      {
+        metadataKey: PAYOUT_RELEASE_TEMPORARY_COLUMN_KEY,
+        metadataValue: "marker",
+        location: { dimensionRange: range },
+      },
+    ];
+    expect(() =>
+      hasPayoutReleaseTemporaryColumn(spreadsheet, "FSN 2026", "marker", 7),
+    ).toThrow("unexpected location");
+  });
+
+  it("rejects deletion markers attached to the wrong sheet or a dimension", () => {
+    const spreadsheet = buildSpreadsheet();
+    spreadsheet.sheets![0]!.developerMetadata = [
+      {
+        metadataKey: PAYOUT_RELEASE_DELETION_KEY,
+        metadataValue: "marker",
+        location: { sheetId: 2 },
+      },
+    ];
+    expect(() =>
+      hasPayoutReleaseDeletionMarker(spreadsheet, "FSN 2026", "marker", 7, 1),
+    ).toThrow("not confirmed");
+    spreadsheet.sheets![0]!.developerMetadata![0]!.location = {
+      sheetId: 1,
+      dimensionRange: {
+        sheetId: 1,
+        dimension: "COLUMNS",
+        startIndex: 7,
+        endIndex: 8,
+      },
+    };
+    expect(() =>
+      hasPayoutReleaseDeletionMarker(spreadsheet, "FSN 2026", "marker", 7, 1),
+    ).toThrow("not confirmed");
+  });
+
   it("confirms only the exact empty marked column before Unclaimed", () => {
     const sheet = buildSpreadsheet();
     for (const row of sheet.sheets![0]!.data![0]!.rowData!)
@@ -594,6 +644,282 @@ describe("payout tip planning", () => {
     ).toEqual({ formulaValue: "=0+F11+100" });
     expect(plan.sender.remainingUnclaimed + plan.recipientUnclaimed).toBe(350);
   });
+  it("adds a missing recipient to both sheets before crediting Unclaimed", () => {
+    const spreadsheet = fixture();
+    spreadsheet.sheets![0]!.data![0]!.rowData![10]!.values = [];
+    const plan = planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 100, {
+      userId: "222",
+      displayName: "Bob",
+      discordTag: "bob",
+    });
+    expect(plan.rowUpdates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          updateCells: expect.objectContaining({
+            start: { sheetId: 1, rowIndex: 10, columnIndex: 0 },
+            rows: [{ values: [text("Bob")] }],
+          }),
+        }),
+        expect.objectContaining({
+          updateCells: expect.objectContaining({
+            start: { sheetId: 1, rowIndex: 10, columnIndex: 2 },
+            rows: [{ values: [text("@bob")] }],
+          }),
+        }),
+        expect.objectContaining({
+          updateCells: expect.objectContaining({
+            start: { sheetId: 2, rowIndex: 3, columnIndex: 0 },
+            rows: [{ values: [text("@bob")] }],
+          }),
+        }),
+      ]),
+    );
+    expect(plan.recipientUnclaimed).toBe(100);
+    expect(plan.recipientUpdates[0]!.updateCells).toMatchObject({
+      start: { sheetId: 1, rowIndex: 10, columnIndex: 7 },
+      rows: [{ values: [{ userEnteredValue: { formulaValue: "=0+100" } }] }],
+    });
+  });
+  it.each([
+    [
+      "VLOOKUP",
+      "=IFERROR(VLOOKUP($A3,'FSN 2026'!$C$10:$Z$10,8,FALSE),0)",
+      "=IFERROR(VLOOKUP($A3,'FSN 2026'!$C$10:$Z$11,8,FALSE),0)",
+    ],
+    [
+      "XLOOKUP",
+      "=XLOOKUP(A3,'FSN 2026'!$C$10:$C$10,'FSN 2026'!$J$10:$J$10,0)",
+      "=XLOOKUP(A3,'FSN 2026'!$C$10:$C$11,'FSN 2026'!$J$10:$J$11,0)",
+    ],
+  ])(
+    "extends Combined %s ranges before copying the template",
+    (_kind, oldFormula, newFormula) => {
+      const spreadsheet = fixture();
+      spreadsheet.sheets![0]!.data![0]!.rowData![10]!.values = [];
+      spreadsheet.sheets![1]!.data![0]!.rowData![2]!.values![1] =
+        formula(oldFormula);
+      const original = structuredClone(spreadsheet);
+      const plan = planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 100, {
+        userId: "222",
+        displayName: "Bob",
+        discordTag: "bob",
+      });
+      const rewrite = plan.rowUpdates.findIndex(
+        (request) =>
+          request.updateCells?.start?.sheetId === 2 &&
+          request.updateCells.start.rowIndex === 2 &&
+          request.updateCells.start.columnIndex === 1 &&
+          request.updateCells.rows?.[0]?.values?.[0]?.userEnteredValue
+            ?.formulaValue === newFormula,
+      );
+      const copy = plan.rowUpdates.findIndex(
+        (request) =>
+          request.copyPaste?.destination?.sheetId === 2 &&
+          request.copyPaste.pasteType === "PASTE_FORMULA",
+      );
+      expect(rewrite).toBeGreaterThanOrEqual(0);
+      expect(copy).toBeGreaterThan(rewrite);
+      expect(spreadsheet).toEqual(original);
+    },
+  );
+  it("extends all bounded Combined lookups for an existing Combined recipient", () => {
+    const spreadsheet = fixture();
+    spreadsheet.sheets![0]!.data![0]!.rowData![10]!.values = [];
+    const rows = spreadsheet.sheets![1]!.data![0]!.rowData!;
+    rows[2]!.values![1] = formula(
+      "=IFERROR(VLOOKUP($A3,'FSN 2026'!$C$10:$Z$10,8,FALSE),0)",
+    );
+    rows[2]!.values![2] = formula(
+      "=XLOOKUP(A3,'FSN 2026'!C:C,'FSN 2026'!J:J,0)",
+    );
+    rows.push({
+      values: [
+        text("@bob"),
+        formula(
+          "=IFERROR(XLOOKUP($A4,'FSN 2026'!$C$10:$C$10,'FSN 2026'!$J$10:$J$10,0),0)",
+        ),
+      ],
+    });
+    const plan = planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 100, {
+      userId: "222",
+      displayName: "Bob",
+      discordTag: "bob",
+    });
+    const updates = plan.rowUpdates.filter(
+      (request) => request.updateCells?.start?.sheetId === 2,
+    );
+    expect(updates).toHaveLength(2);
+    expect(
+      updates[0]!.updateCells!.rows![0]!.values![0]!.userEnteredValue,
+    ).toEqual({
+      formulaValue: "=IFERROR(VLOOKUP($A3,'FSN 2026'!$C$10:$Z$11,8,FALSE),0)",
+    });
+    expect(
+      updates[1]!.updateCells!.rows![0]!.values![0]!.userEnteredValue,
+    ).toEqual({
+      formulaValue:
+        "=IFERROR(XLOOKUP($A4,'FSN 2026'!$C$10:$C$11,'FSN 2026'!$J$10:$J$11,0),0)",
+    });
+  });
+  it("rejects Combined ranges that already miss an existing participant", () => {
+    const spreadsheet = fixture();
+    spreadsheet.sheets![1]!.data![0]!.rowData![2]!.values![1] = formula(
+      "=IFERROR(VLOOKUP($A3,'FSN 2026'!$C$10:$Z$10,8,FALSE),0)",
+    );
+    expect(() =>
+      planPayoutTip(spreadsheet, "FSN 2026", "alice", "charlie", 100, {
+        userId: "333",
+        displayName: "Charlie",
+        discordTag: "charlie",
+      }),
+    ).toThrow("does not cover the participant rows");
+  });
+  it("adds only the missing Combined row for an existing guild recipient", () => {
+    const plan = planPayoutTip(fixture(), "FSN 2026", "alice", "bob", 100, {
+      userId: "222",
+      displayName: "Bob",
+      discordTag: "bob",
+    });
+    expect(plan.rowUpdates.length).toBeGreaterThan(0);
+    expect(
+      plan.rowUpdates.every(
+        (request) =>
+          (request.updateCells?.start?.sheetId ??
+            request.copyPaste?.destination?.sheetId ??
+            request.appendDimension?.sheetId) === 2,
+      ),
+    ).toBe(true);
+    expect(plan.recipientUnclaimed).toBe(150);
+  });
+  it("adds only the missing guild row for an existing Combined recipient", () => {
+    const spreadsheet = fixture();
+    spreadsheet.sheets![0]!.data![0]!.rowData![10]!.values = [];
+    spreadsheet.sheets![1]!.data![0]!.rowData!.push({
+      values: [
+        text("@bob"),
+        formula("=IFERROR(VLOOKUP($A4,'FSN 2026'!$C$10:$Z$100,8,FALSE),0)"),
+      ],
+    });
+    const plan = planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 100, {
+      userId: "222",
+      displayName: "Bob",
+      discordTag: "bob",
+    });
+    expect(plan.rowUpdates.length).toBeGreaterThan(0);
+    expect(
+      plan.rowUpdates.every(
+        (request) =>
+          (request.updateCells?.start?.sheetId ??
+            request.copyPaste?.destination?.sheetId ??
+            request.appendDimension?.sheetId ??
+            request.repeatCell?.range?.sheetId) === 1,
+      ),
+    ).toBe(true);
+    expect(plan.recipientUnclaimed).toBe(100);
+  });
+  it("refuses to overwrite a populated recipient row", () => {
+    const spreadsheet = fixture();
+    spreadsheet.sheets![0]!.data![0]!.rowData![10]!.values = [text("occupied")];
+    expect(() =>
+      planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 100, {
+        userId: "222",
+        displayName: "Bob",
+        discordTag: "bob",
+      }),
+    ).toThrow("next participant row contains existing data");
+  });
+  it("rejects mismatched recipient identities and missing Combined sheets", () => {
+    const recipient = { userId: "222", displayName: "Bob", discordTag: "bob" };
+    expect(() =>
+      planPayoutTip(fixture(), "FSN 2026", "alice", "bob", 100, {
+        ...recipient,
+        discordTag: "other",
+      }),
+    ).toThrow("Recipient identity does not match");
+    const spreadsheet = fixture();
+    spreadsheet.sheets = [spreadsheet.sheets![0]!];
+    expect(() =>
+      planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 100, recipient),
+    ).toThrow("Combined worksheet not found");
+  });
+  it("creates a recipient row beyond the existing grid capacity", () => {
+    const spreadsheet = fixture();
+    const sheet = spreadsheet.sheets![0]!;
+    sheet.data![0]!.rowData = sheet.data![0]!.rowData!.slice(0, 10);
+    sheet.properties!.gridProperties!.rowCount = 10;
+    const plan = planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 100, {
+      userId: "222",
+      displayName: "Bob",
+      discordTag: "bob",
+    });
+    expect(plan.rowUpdates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          appendDimension: { sheetId: 1, dimension: "ROWS", length: 1 },
+        }),
+      ]),
+    );
+    expect(plan.recipientUnclaimed).toBe(100);
+  });
+
+  it("rejects missing worksheets and invalid or oversized sender balances", () => {
+    const spreadsheet = fixture();
+    expect(() =>
+      planPayoutTip(spreadsheet, "Missing", "alice", "bob", 1),
+    ).toThrow("Payout worksheet not found");
+    expect(() =>
+      readPayoutWorksheetClaimable(spreadsheet, "FSN 2026", "missing"),
+    ).toThrow("selected user has no payout row");
+    const cells = spreadsheet.sheets![0]!.data![0]!.rowData![9]!.values!;
+    cells[7] = formula("=1");
+    expect(() =>
+      readPayoutWorksheetClaimable(spreadsheet, "FSN 2026", "alice"),
+    ).toThrow("not a verified claimable number");
+    cells[7] = ready(Number.MAX_SAFE_INTEGER);
+    expect(() =>
+      readPayoutWorksheetClaimable(spreadsheet, "FSN 2026", "alice"),
+    ).toThrow("not a safe number");
+  });
+  it.each([
+    [formula("=1"), "not an evaluated number"],
+    [
+      {
+        userEnteredValue: { numberValue: 25 },
+        effectiveValue: { numberValue: 25 },
+      },
+      "must be yellow",
+    ],
+    [ready(Number.MAX_SAFE_INTEGER), "balance is too large"],
+  ])("rejects unsafe recipient Unclaimed values", (cell, message) => {
+    const spreadsheet = fixture();
+    spreadsheet.sheets![0]!.data![0]!.rowData![10]!.values![7] = cell;
+    expect(() =>
+      planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 100),
+    ).toThrow(message);
+  });
+  it("verifies recipient rows and rejects missing worksheets or identities", () => {
+    const recipient = { userId: "222", displayName: "Bob", discordTag: "bob" };
+    const spreadsheet = fixture();
+    const combinedRows = spreadsheet.sheets![1]!.data![0]!.rowData!;
+    combinedRows.push({
+      values: [
+        text("@bob"),
+        formula("=IFERROR(VLOOKUP($A4,'FSN 2026'!$C$10:$Z$100,8,FALSE),0)"),
+      ],
+    });
+    expect(() =>
+      assertPayoutTipRecipientRows(spreadsheet, "FSN 2026", recipient),
+    ).not.toThrow();
+    const missingGuild = structuredClone(spreadsheet);
+    missingGuild.sheets![0]!.data![0]!.rowData![10]!.values![2] = {};
+    expect(() =>
+      assertPayoutTipRecipientRows(missingGuild, "FSN 2026", recipient),
+    ).toThrow("payout rows could not be confirmed");
+    spreadsheet.sheets = [spreadsheet.sheets![0]!];
+    expect(() =>
+      assertPayoutTipRecipientRows(spreadsheet, "FSN 2026", recipient),
+    ).toThrow("Payout worksheets not found");
+  });
   it("uses sender Unclaimed first and preserves recipient formula references", () => {
     const spreadsheet = fixture();
     const rows = spreadsheet.sheets![0]!.data![0]!.rowData!;
@@ -636,6 +962,9 @@ describe("payout tip planning", () => {
     expect(() =>
       planPayoutTip(fixture(), "FSN 2026", "alice", "@ALICE", 1),
     ).toThrow("yourself");
+    expect(() =>
+      planPayoutTip(fixture(), "FSN 2026", "missing", "bob", 1),
+    ).toThrow("I cannot find your details in the payout sheet.");
     expect(() =>
       planPayoutTip(fixture(), "FSN 2026", "alice", "missing", 1),
     ).toThrow("no payout row");
@@ -697,6 +1026,136 @@ const linkColumn = (
 };
 
 describe("payout sheet export planning", () => {
+  it("rejects unsafe explicit export-column links", () => {
+    const snapshot = buildSnapshot();
+    const spreadsheet = buildSpreadsheet();
+    const rows = spreadsheet.sheets![0]!.data![0]!.rowData!;
+    rows[4]!.values![6] = text(snapshot.title);
+    rows[6]!.values![6] = text(snapshot.vendor);
+    rows[9]!.values![6] = buildPendingShareCell(6, 1);
+    expect(() =>
+      planPayoutColumnLink(spreadsheet, "FSN 2026", snapshot, "bad!"),
+    ).toThrow("valid Google Sheets column");
+    expect(() =>
+      planPayoutColumnLink(spreadsheet, "Missing", snapshot, "G"),
+    ).toThrow("payout worksheet is missing");
+    expect(() =>
+      planPayoutColumnLink(spreadsheet, "FSN 2026", snapshot, "A"),
+    ).toThrow("outside the payout run area");
+    expect(() =>
+      planPayoutColumnLink(spreadsheet, "FSN 2026", snapshot, "F"),
+    ).toThrow("title does not match");
+    rows[4]!.values![6]!.note = "different-export";
+    expect(() =>
+      planPayoutColumnLink(spreadsheet, "FSN 2026", snapshot, "G"),
+    ).toThrow("different export note");
+    rows[4]!.values![6]!.note = undefined;
+    rows[4]!.values![5] = { ...text("Other"), note: snapshot.identifier };
+    expect(() =>
+      planPayoutColumnLink(spreadsheet, "FSN 2026", snapshot, "G"),
+    ).toThrow("note on a different column");
+  });
+
+  it("rejects links already recorded on another worksheet or column", () => {
+    const snapshot = buildSnapshot();
+    const spreadsheet = buildSpreadsheet();
+    const rows = spreadsheet.sheets![0]!.data![0]!.rowData!;
+    rows[4]!.values![6] = text(snapshot.title);
+    linkColumn(spreadsheet, snapshot);
+    expect(() =>
+      planPayoutColumnLink(spreadsheet, "FSN 2026", snapshot, "F"),
+    ).toThrow("already linked to a different column");
+    const marker = spreadsheet.sheets![0]!.developerMetadata![0]!;
+    spreadsheet.sheets![0]!.developerMetadata = [];
+    spreadsheet.sheets![1]!.developerMetadata = [marker];
+    expect(() =>
+      planPayoutColumnLink(spreadsheet, "FSN 2026", snapshot, "G"),
+    ).toThrow("already linked in another worksheet");
+  });
+
+  it("rejects an explicit link when another export owns the selected column", () => {
+    const snapshot = buildSnapshot();
+    const spreadsheet = buildSpreadsheet();
+    spreadsheet.sheets![0]!.data![0]!.rowData![4]!.values![6] = text(
+      snapshot.title,
+    );
+    const otherMarker = {
+      metadataKey: PAYOUT_EXPORT_METADATA_KEY,
+      metadataValue: "other-export",
+      location: {
+        dimensionRange: {
+          sheetId: 1,
+          dimension: "COLUMNS",
+          startIndex: 6,
+          endIndex: 7,
+        },
+      },
+    };
+    spreadsheet.sheets![0]!.developerMetadata = [otherMarker];
+    expect(() =>
+      planPayoutColumnLink(spreadsheet, "FSN 2026", snapshot, "G"),
+    ).toThrow("already has column metadata");
+    linkColumn(spreadsheet, snapshot);
+    spreadsheet.sheets![0]!.developerMetadata!.push(otherMarker);
+    expect(() =>
+      planPayoutColumnLink(spreadsheet, "FSN 2026", snapshot, "G"),
+    ).toThrow("linked to another export");
+  });
+
+  it("links an exact pending export column without changing its cells", () => {
+    const snapshot = buildSnapshot();
+    const spreadsheet = buildSpreadsheet();
+    const rows = spreadsheet.sheets![0]!.data![0]!.rowData!;
+    rows[4]!.values![6] = text(snapshot.title);
+    rows[6]!.values![6] = text(snapshot.vendor);
+    rows[9]!.values![6] = buildPendingShareCell(6, 1);
+    expect(
+      planPayoutColumnLink(spreadsheet, "FSN 2026", snapshot, "G"),
+    ).toEqual([
+      expect.objectContaining({ createDeveloperMetadata: expect.anything() }),
+    ]);
+    linkColumn(spreadsheet, snapshot);
+    expect(
+      planPayoutColumnLink(spreadsheet, "FSN 2026", snapshot, "G"),
+    ).toEqual([]);
+  });
+
+  it("reads Combined release balances only from the requested guild group", () => {
+    const spreadsheet = buildSpreadsheet();
+    const rows = spreadsheet.sheets![1]!.data![0]!.rowData!;
+    rows[2]!.values![2] = { effectiveValue: { numberValue: 200 } };
+    rows[2]!.values![3] = { effectiveValue: { numberValue: 50 } };
+    expect(
+      readPayoutReleaseCombinedBalances(
+        spreadsheet,
+        "499171225046876170",
+        "alice",
+      ),
+    ).toEqual({ ready: 200, distributed: 50 });
+    expect(() =>
+      readPayoutReleaseCombinedBalances(
+        spreadsheet,
+        "499171225046876170",
+        "missing",
+      ),
+    ).toThrow("payout row or guild columns could not be located");
+    rows[2]!.values![3] = text("loading");
+    expect(() =>
+      readPayoutReleaseCombinedBalances(
+        spreadsheet,
+        "499171225046876170",
+        "alice",
+      ),
+    ).toThrow("balances are not evaluated numbers");
+    rows[0]!.values![3] = text("other guild");
+    expect(() =>
+      readPayoutReleaseCombinedBalances(
+        spreadsheet,
+        "499171225046876170",
+        "alice",
+      ),
+    ).toThrow("payout row or guild columns could not be located");
+  });
   it.each([
     undefined,
     "=123",
@@ -873,6 +1332,71 @@ describe("payout sheet export planning", () => {
     expect(() =>
       planPayoutSheetExport(spreadsheet, "FSN 2026", snapshot),
     ).toThrow("lookup sources cannot be safely migrated");
+  });
+
+  it.each([
+    [formula("=OTHER()"), "formula"],
+    [text("@someone-else"), "different literal identity"],
+  ])("refuses to migrate a conflicting mirrored Discord %s", (mirror) => {
+    const spreadsheet = buildSpreadsheet();
+    const rows = spreadsheet.sheets![0]!.data![0]!.rowData!;
+    rows[9]!.values![6] = buildPendingShareCell(6, 1);
+    rows[8]!.values![10] = text("Discord");
+    rows[9]!.values![10] = mirror;
+    const snapshot = buildSnapshot();
+    snapshot.mode = "roster";
+    snapshot.syncedParticipantCount = 1;
+    snapshot.syncedMembers = [...snapshot.members];
+    snapshot.members = [
+      { userId: "111", displayName: "Alice", discordTag: "renamed" },
+    ];
+    linkColumn(spreadsheet, snapshot);
+    expect(() =>
+      planPayoutSheetExport(spreadsheet, "FSN 2026", snapshot),
+    ).toThrow("mirrored Discord identity cannot be safely migrated");
+  });
+
+  it("preserves a mirrored Discord formula that directly references the identity cell", () => {
+    const spreadsheet = buildSpreadsheet();
+    const rows = spreadsheet.sheets![0]!.data![0]!.rowData!;
+    rows[9]!.values![6] = buildPendingShareCell(6, 1);
+    rows[8]!.values![10] = text("Discord");
+    rows[9]!.values![10] = formula("=$C10");
+    const snapshot = buildSnapshot();
+    snapshot.mode = "roster";
+    snapshot.syncedParticipantCount = 1;
+    snapshot.syncedMembers = [...snapshot.members];
+    snapshot.members = [
+      { userId: "111", displayName: "Alice", discordTag: "renamed" },
+    ];
+    linkColumn(spreadsheet, snapshot);
+    const requests = planPayoutSheetExport(spreadsheet, "FSN 2026", snapshot);
+    expect(
+      requests.some(
+        (request) => request.updateCells?.start?.columnIndex === 10,
+      ),
+    ).toBe(false);
+  });
+
+  it("refuses to migrate an identity that is only an evaluated formula", () => {
+    const spreadsheet = buildSpreadsheet();
+    const rows = spreadsheet.sheets![0]!.data![0]!.rowData!;
+    rows[9]!.values![6] = buildPendingShareCell(6, 1);
+    rows[9]!.values![2] = {
+      userEnteredValue: { formulaValue: '="@alice"' },
+      effectiveValue: { stringValue: "@alice" },
+    };
+    const snapshot = buildSnapshot();
+    snapshot.mode = "roster";
+    snapshot.syncedParticipantCount = 1;
+    snapshot.syncedMembers = [...snapshot.members];
+    snapshot.members = [
+      { userId: "111", displayName: "Alice", discordTag: "renamed" },
+    ];
+    linkColumn(spreadsheet, snapshot);
+    expect(() =>
+      planPayoutSheetExport(spreadsheet, "FSN 2026", snapshot),
+    ).toThrow("not a literal identity");
   });
 
   it("requires the Combined Discord header in A2 rather than A1", () => {
@@ -1968,6 +2492,20 @@ describe("payout sheet export planning", () => {
       rowIndex: 9,
       columnIndex: 6,
     });
+  });
+
+  it("rejects an Export ID note in the wrong worksheet", () => {
+    const spreadsheet = buildSpreadsheet();
+    const combinedRows = spreadsheet.sheets![1]!.data![0]!.rowData!;
+    combinedRows.push({ values: [] }, { values: [{ note: "export-one" }] });
+    expect(() =>
+      planPayoutSheetFinalization(
+        spreadsheet,
+        "FSN 2026",
+        "export-one",
+        "ready",
+      ),
+    ).toThrow("note is not in the configured payout worksheet");
   });
 
   it("reads evaluated run and Combined Share Ready values by exported member", () => {

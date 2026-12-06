@@ -18,6 +18,7 @@ import {
   assertPayoutFinalizationShareColors,
   assertCompletedPayoutHeaders,
   assertPayoutReleaseChanges,
+  assertPayoutTipRecipientRows,
   assertPayoutExportPending,
   assertPayoutFinalizationColumnRemoved,
   getPayoutFinalizationColumnName,
@@ -631,14 +632,16 @@ const cleanupTipMetadata = async (tipId: string): Promise<void> => {
 
 /**
  * Transfers shares atomically, confirms worksheet changes and polls Combined under the shared queue.
- * @param guildId Guild whose configured worksheet contains both members.
+ * @param guildId Guild whose configured worksheet contains the sender's payout row.
  * @param fromTag Sender's current Discord tag used for worksheet identity matching.
  * @param toTag Recipient's current Discord tag used for worksheet identity matching.
  * @param amount Positive whole zeny amount covered by the sender's available shares.
  * @param tipId Durable ledger identifier written as spreadsheet metadata in the same batch.
  * @param persist Callback that saves pending intent before writing and the final outcome afterward.
+ * @param recipient Optional resolved identity used to create missing guild and Combined payout rows in the transfer batch.
  * @returns Confirmed Combined balances; stale or missing balances are null without undoing the tip.
  * @throws For preflight or persistence failures, definitive Sheets rejection, or uncertain writes.
+ * Newly added rows and their Combined lookup are verified before confirming the ledger.
  * Explicit rate limits retry once. Uncertain writes retain their marker and block the shared queue.
  */
 export const transferPayoutTip = async (
@@ -648,6 +651,7 @@ export const transferPayoutTip = async (
   amount: number,
   tipId: string,
   persist: (status: TipStatus) => Promise<void>,
+  recipient?: PayoutSheetMember,
 ): Promise<TipBalances> =>
   queuePayoutSheetOperation(async () => {
     const key = spreadsheetQueueKey();
@@ -664,11 +668,13 @@ export const transferPayoutTip = async (
       fromTag,
       toTag,
       amount,
+      recipient,
     );
     await persist("pending");
     let written = false;
     try {
       await writeReleaseBatch([
+        ...plan.rowUpdates,
         ...plan.sender.updates,
         ...plan.recipientUpdates,
         {
@@ -696,6 +702,8 @@ export const transferPayoutTip = async (
         plan.recipientUpdates,
         plan.recipientUnclaimed,
       );
+      if (recipient && plan.rowUpdates.length)
+        assertPayoutTipRecipientRows(verified, worksheet, recipient);
       await persist("confirmed");
       await cleanupReleaseDeletionMarker(marker);
       await cleanupTipMetadata(tipId);

@@ -14,7 +14,9 @@ const updateGuildScheduleSource =
   >();
 const publishGuildScheduleAnnouncement = jest.fn();
 const updateGuildPayoutChannel =
-  jest.fn<typeof import("../services/guild-settings.service.js").updateGuildPayoutChannel>();
+  jest.fn<
+    typeof import("../services/guild-settings.service.js").updateGuildPayoutChannel
+  >();
 const updateGuildCooldownSettings =
   jest.fn<
     (
@@ -102,12 +104,15 @@ const guild = {
         },
       ],
     ]),
-    fetch: jest.fn<
-      (id?: string) => Promise<
-        Map<string, { id: string; name: string; type: ChannelType }> |
-        { id: string; type: ChannelType }
-      >
-    >(),
+    fetch:
+      jest.fn<
+        (
+          id?: string,
+        ) => Promise<
+          | Map<string, { id: string; name: string; type: ChannelType }>
+          | { id: string; type: ChannelType }
+        >
+      >(),
   },
   roles: {
     cache: new Map([
@@ -146,12 +151,145 @@ const createInteraction = (
         ? (optionValues[name] ?? null)
         : (optionValues[name] ?? value),
     ),
-    getChannel: jest.fn((_name: string, _required?: boolean) => ({ id: value })),
+    getChannel: jest.fn((_name: string, _required?: boolean) => ({
+      id: value,
+    })),
   },
   reply: jest.fn(),
 });
 
 describe("guild setting command", () => {
+  it("rejects settings changes outside a guild", async () => {
+    const interaction = {
+      ...createInteraction("show", "", null),
+      guildId: null,
+      guild: null,
+    };
+    await guildSettingCommand.execute(interaction as never);
+    expect(interaction.reply).toHaveBeenCalledWith({
+      content: "Guild settings can only be changed in a server.",
+      flags: MessageFlags.Ephemeral,
+    });
+  });
+
+  it("clears configured cooldown instance types", async () => {
+    const settings = {
+      cooldownInstanceTypes: [
+        { name: "Run", keywords: [], emoji: "x", maxAttempts: 1 },
+      ],
+      multiplierInstanceTypes: [] as string[],
+    };
+    updateGuildCooldownSettings.mockImplementation(async (_guildId, update) =>
+      update(settings),
+    );
+    const interaction = createInteraction(
+      "cooldown-instance-types",
+      "",
+      "clear",
+    );
+    await guildSettingCommand.execute(interaction as never);
+    expect(settings.cooldownInstanceTypes).toEqual([]);
+    expect(interaction.reply).toHaveBeenCalledWith(
+      expect.objectContaining({ content: "Guild cooldown setting cleared." }),
+    );
+  });
+
+  it("rejects a multiplier type that has not been configured", async () => {
+    const settings = { cooldownInstanceTypes: [], multiplierInstanceTypes: [] };
+    updateGuildCooldownSettings.mockImplementation(async (_guildId, update) =>
+      update(settings),
+    );
+    const interaction = createInteraction(
+      "multiplier-instance-types",
+      "Missing",
+    );
+    await guildSettingCommand.execute(interaction as never);
+    expect(interaction.reply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: "Every multiplier type must be a configured instance type.",
+      }),
+    );
+  });
+
+  it("does not announce a schedule channel that was already configured", async () => {
+    mutableGuildScheduleSources["guild-id"] = {
+      categoryIds: [],
+      scheduleTextChannelIds: ["100000000000000002"],
+      excludedChannelIds: [],
+      roleRestrictedChannels: {},
+    };
+    updateGuildScheduleSource.mockImplementation(async (_guildId, update) =>
+      update(source),
+    );
+    publishGuildScheduleAnnouncement.mockClear();
+    try {
+      await guildSettingCommand.execute(
+        createInteraction("schedule-channels", "#schedule") as never,
+      );
+      expect(publishGuildScheduleAnnouncement).not.toHaveBeenCalled();
+    } finally {
+      delete mutableGuildScheduleSources["guild-id"];
+    }
+  });
+  it.each([
+    [
+      { name: " ", emoji: "x", keywords: "CR", maxattempts: "1" },
+      "Name and emoji cannot be empty",
+    ],
+    [
+      { name: "Run", emoji: " ", keywords: "CR", maxattempts: "1" },
+      "Name and emoji cannot be empty",
+    ],
+    [
+      { name: "Run", emoji: "x", keywords: "CR", maxattempts: "-1" },
+      "non-negative integer",
+    ],
+    [
+      { name: "Run", emoji: "x", keywords: "CR", maxattempts: "1.5" },
+      "non-negative integer",
+    ],
+  ])("rejects invalid cooldown type metadata", async (options, message) => {
+    const interaction = createInteraction(
+      "cooldown-instance-types",
+      "Run",
+      "set",
+      true,
+      options,
+    );
+    await guildSettingCommand.execute(interaction as never);
+    expect(interaction.reply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining(message),
+        flags: MessageFlags.Ephemeral,
+      }),
+    );
+  });
+
+  it.each([
+    "#missing=@Elite",
+    "#private-run=@Missing",
+    "#private-run=@Elite=extra",
+    "#private-run=",
+  ])("rejects invalid restricted-channel mapping %s", async (value) => {
+    const interaction = createInteraction("role-restricted-channels", value);
+    await guildSettingCommand.execute(interaction as never);
+    expect(interaction.reply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining("Could not resolve"),
+        flags: MessageFlags.Ephemeral,
+      }),
+    );
+  });
+
+  it("reports unresolved channels and does not apply the channel list", async () => {
+    const interaction = createInteraction("tracked-category", "#missing");
+    const calls = updateGuildScheduleSource.mock.calls.length;
+    await guildSettingCommand.execute(interaction as never);
+    expect(interaction.reply).toHaveBeenCalledWith(
+      expect.objectContaining({ content: "Could not resolve: #missing" }),
+    );
+    expect(updateGuildScheduleSource).toHaveBeenCalledTimes(calls);
+  });
   it("offers a forum-only Discord channel picker", () => {
     const set = guildSettingCommand.data
       .toJSON()
@@ -449,6 +587,65 @@ describe("guild setting command", () => {
         content: expect.stringContaining("Custom Run (CR) (max 2)"),
       }),
     );
+  });
+
+  it("shows channel IDs, restrictions, and multipliers in the settings summary", async () => {
+    mutableGuildScheduleSources["guild-id"] = {
+      categoryIds: ["missing-category"],
+      scheduleTextChannelIds: ["100000000000000002"],
+      excludedChannelIds: ["100000000000000003"],
+      roleRestrictedChannels: { "100000000000000003": "100000000000000004" },
+    };
+    Object.assign(DISCORD_SETTINGS.multiplierInstanceTypesByGuild, {
+      "guild-id": ["Tower"],
+    });
+    const interaction = createInteraction("show", "", null);
+    try {
+      await guildSettingCommand.execute(interaction as never);
+      expect(interaction.reply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining("<#missing-category>"),
+        }),
+      );
+      expect(interaction.reply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining(
+            "<#100000000000000003> -> <@&100000000000000004>",
+          ),
+        }),
+      );
+      expect(interaction.reply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining(
+            "Multiplier instance types:** Tower",
+          ),
+        }),
+      );
+    } finally {
+      delete mutableGuildScheduleSources["guild-id"];
+    }
+  });
+
+  it("shows all categories when announcement channels exist without tracked categories", async () => {
+    mutableGuildScheduleSources["guild-id"] = {
+      categoryIds: [],
+      scheduleTextChannelIds: ["100000000000000002"],
+      excludedChannelIds: [],
+      roleRestrictedChannels: {},
+    };
+    const interaction = createInteraction("show", "", null);
+    try {
+      await guildSettingCommand.execute(interaction as never);
+      expect(interaction.reply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining(
+            "Tracked categories:** All categories",
+          ),
+        }),
+      );
+    } finally {
+      delete mutableGuildScheduleSources["guild-id"];
+    }
   });
 
   it("sets one cooldown instance type from separate string options", async () => {

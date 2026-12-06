@@ -34,6 +34,12 @@ const {
   publishToChannel,
   replyMissing,
   resolveTargetUser,
+  executeRemove,
+  executeSwap,
+  executeTbc,
+  executeRemoveTbc,
+  executeRemoveCharNote,
+  executeCharNote,
   sendActionNotices,
   sendReplacementNotices,
   update,
@@ -56,6 +62,22 @@ const createSheet = (): SignupSheet => ({
   scheduleTimezone: null,
   serverTimezone: null,
 });
+
+const prepareAction = (sheet: SignupSheet) => {
+  getSignupSheet.mockResolvedValue(sheet);
+  mutateSignupSheet.mockImplementation(async (_guild, _channel, mutate) => {
+    const error = mutate(sheet);
+    return { sheet: error ? null : sheet, error };
+  });
+  return {
+    guildId: "guild-id",
+    channelId: "channel-id",
+    user: { id: "user", displayName: "User" },
+    deferred: true,
+    editReply: jest.fn(),
+    followUp: jest.fn(),
+  };
+};
 
 describe("signup actions service", () => {
   beforeEach(() => {
@@ -381,6 +403,40 @@ describe("signup actions service", () => {
     expect(fetch).toHaveBeenCalledWith("100000000000000001");
   });
 
+  it("resolves a raw Discord ID before searching guild members", async () => {
+    const user = { id: "100000000000000001", displayName: "Alice" };
+    const fetch = jest.fn(async (_id: string) => user);
+    await expect(
+      resolveTargetUser({ client: { users: { fetch } } } as never, user.id),
+    ).resolves.toBe(user);
+    expect(fetch).toHaveBeenCalledWith(user.id);
+  });
+
+  it("uses the only member returned by a partial name search", async () => {
+    const user = { id: "1", username: "alice" };
+    const fetch = jest.fn(
+      async () => new Map([["1", { displayName: "Alice", user }]]),
+    );
+    await expect(
+      resolveTargetUser({ guild: { members: { fetch } } } as never, "ali"),
+    ).resolves.toBe(user);
+  });
+
+  it("reports a missing guild before mutating a sheet", async () => {
+    const interaction = {
+      guildId: null,
+      channelId: "channel",
+      deferred: false,
+      replied: false,
+      reply: jest.fn(),
+    };
+    await expect(update(interaction as never, () => null)).resolves.toBeNull();
+    expect(interaction.reply).toHaveBeenCalledWith(
+      expect.objectContaining({ flags: MessageFlags.Ephemeral }),
+    );
+    expect(mutateSignupSheet).not.toHaveBeenCalled();
+  });
+
   it("resolves the only guild member returned for a username search", async () => {
     const user = { id: "100000000000000002", displayName: "Alice" };
     const fetch = jest.fn(
@@ -392,5 +448,849 @@ describe("signup actions service", () => {
       resolveTargetUser({ guild: { members: { fetch } } } as never, "Alice"),
     ).resolves.toBe(user);
     expect(fetch).toHaveBeenCalledWith({ query: "Alice", limit: 100 });
+  });
+
+  it("rejects blank and ambiguous member searches", async () => {
+    const fetch = jest.fn(
+      async () =>
+        new Map([
+          ["1", { displayName: "Alice", user: { username: "alice" } }],
+          ["2", { displayName: "Alison", user: { username: "alison" } }],
+        ]),
+    );
+    const interaction = { guild: { members: { fetch } } };
+    await expect(
+      resolveTargetUser(interaction as never, "  "),
+    ).resolves.toBeNull();
+    await expect(
+      resolveTargetUser(interaction as never, "@"),
+    ).resolves.toBeNull();
+    await expect(
+      resolveTargetUser(interaction as never, "ali"),
+    ).resolves.toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("resolves exact guild nicknames and falls back after a failed ID lookup", async () => {
+    const user = {
+      id: "2",
+      username: "other",
+      displayName: "Other",
+      globalName: null,
+    };
+    const membersFetch = jest.fn(
+      async () =>
+        new Map([
+          [
+            "1",
+            {
+              displayName: "First",
+              nickname: null,
+              user: { username: "first" },
+            },
+          ],
+          [
+            "2",
+            { displayName: "Second", nickname: "100000000000000001", user },
+          ],
+        ]),
+    );
+    const usersFetch = jest.fn(async () => {
+      throw new Error("not found");
+    });
+    const guildFetch = jest.fn(async (_guildId: string) => ({
+      members: { fetch: membersFetch },
+    }));
+    const interaction = {
+      guildId: "guild-id",
+      client: { users: { fetch: usersFetch }, guilds: { fetch: guildFetch } },
+    };
+    await expect(
+      resolveTargetUser(interaction as never, "100000000000000001"),
+    ).resolves.toBe(user);
+    expect(usersFetch).toHaveBeenCalledTimes(1);
+    expect(guildFetch).toHaveBeenCalledWith("guild-id");
+  });
+
+  it("returns null when mention, guild, or member lookup fails", async () => {
+    const failed = jest.fn(async () => {
+      throw new Error("unavailable");
+    });
+    await expect(
+      resolveTargetUser(
+        { client: { users: { fetch: failed } } } as never,
+        "<@123>",
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      resolveTargetUser(
+        { guildId: "guild", client: { guilds: { fetch: failed } } } as never,
+        "name",
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      resolveTargetUser(
+        { guild: { members: { fetch: failed } } } as never,
+        "name",
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      resolveTargetUser({ guild: {} } as never, "name"),
+    ).resolves.toBeNull();
+  });
+
+  it("cleans stale components through a fetched channel and tolerates failures", async () => {
+    const edit = jest.fn(async (_payload: { components: unknown[] }) => {
+      throw new Error("deleted");
+    });
+    const channelFetch = jest.fn(async () => ({
+      messages: { fetch: jest.fn(async () => ({ edit })) },
+    }));
+    const interaction = {
+      channelId: "channel",
+      client: { channels: { fetch: channelFetch } },
+    };
+    await expect(
+      cleanupStaleSheetComponents(interaction as never, "old"),
+    ).resolves.toBeUndefined();
+    expect(edit).toHaveBeenCalledWith({ components: [] });
+    await expect(
+      cleanupStaleSheetComponents(interaction as never, null),
+    ).resolves.toBeUndefined();
+    await expect(
+      cleanupStaleSheetComponents({ channel: {} } as never, "old"),
+    ).resolves.toBeUndefined();
+  });
+
+  it("uses follow-up publication when the channel is unavailable", async () => {
+    const sheet = createSheet();
+    sheet.messageId = "old";
+    const followUp = jest.fn(async () => ({ id: "new" }));
+    const oldEdit = jest.fn();
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      followUp,
+      channel: {
+        messages: { fetch: jest.fn(async () => ({ edit: oldEdit })) },
+      },
+    };
+    await expect(
+      publishToChannel(interaction as never, sheet),
+    ).resolves.toMatchObject({ id: "new" });
+    expect(oldEdit).toHaveBeenCalledWith({ components: [] });
+    expect(sheet.messageId).toBe("new");
+  });
+
+  it("does not persist a failed channel publication", async () => {
+    const sheet = createSheet();
+    const send = jest.fn(async () => {
+      throw new Error("unavailable");
+    });
+    await expect(
+      publishToChannel({ channel: { send } } as never, sheet),
+    ).resolves.toBeNull();
+    expect(mutateSignupSheet).not.toHaveBeenCalled();
+  });
+
+  it("falls back to a follow-up when channel lookup fails", async () => {
+    const sheet = createSheet();
+    const followUp = jest.fn(async () => ({ id: "follow-up" }));
+    const interaction = {
+      channelId: "channel-id",
+      client: {
+        channels: {
+          fetch: jest.fn(async () => {
+            throw new Error("unavailable");
+          }),
+        },
+      },
+      followUp,
+    };
+    await expect(
+      publishToChannel(interaction as never, sheet),
+    ).resolves.toMatchObject({ id: "follow-up" });
+    expect(sheet.messageId).toBe("follow-up");
+  });
+
+  it("returns null when no channel or follow-up can publish", async () => {
+    await expect(
+      publishToChannel({} as never, createSheet()),
+    ).resolves.toBeNull();
+    const followUp = jest.fn(async () => {
+      throw new Error("unavailable");
+    });
+    await expect(
+      publishToChannel({ followUp } as never, createSheet()),
+    ).resolves.toBeNull();
+  });
+
+  it("ignores a failed stale-message lookup", async () => {
+    const fetch = jest.fn(async () => {
+      throw new Error("unknown message");
+    });
+    await expect(
+      cleanupStaleSheetComponents(
+        { channel: { messages: { fetch } } } as never,
+        "old",
+      ),
+    ).resolves.toBeUndefined();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses a fetched reply when the initial response has no message", async () => {
+    const sheet = createSheet();
+    const fetchReply = jest.fn(async () => ({ id: "message" }));
+    await publish(
+      { reply: jest.fn(async () => undefined), fetchReply } as never,
+      sheet,
+    );
+    expect(sheet.messageId).toBe("message");
+    expect(mutateSignupSheet).not.toHaveBeenCalled();
+  });
+
+  it("removes a caller's slot and reserve together", async () => {
+    const sheet = createSheet();
+    sheet.slots = [
+      {
+        number: 1,
+        role: "Tank",
+        signupUserId: "user",
+        signupDisplayName: "User",
+        charNote: "Note",
+        isTbc: true,
+      },
+    ];
+    sheet.reserves = [{ userId: "user", displayName: "User", charNote: null }];
+    mutateSignupSheet.mockImplementation(async (_guild, _channel, mutate) => {
+      const error = mutate(sheet);
+      return { sheet: error ? null : sheet, error };
+    });
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      user: { id: "user", displayName: "User" },
+      deferred: true,
+      editReply: jest.fn(),
+      followUp: jest.fn(),
+    };
+    await executeRemove(interaction as never);
+    expect(sheet.slots[0]).toMatchObject({
+      signupUserId: null,
+      charNote: null,
+      isTbc: false,
+    });
+    expect(sheet.reserves).toEqual([]);
+  });
+
+  it("moves a slot signup to reserve through swap", async () => {
+    const sheet = createSheet();
+    sheet.slots = [
+      {
+        number: 1,
+        role: "Tank",
+        signupUserId: "user",
+        signupDisplayName: null,
+        charNote: "Note",
+        isTbc: true,
+      },
+    ];
+    mutateSignupSheet.mockImplementation(async (_guild, _channel, mutate) => {
+      const error = mutate(sheet);
+      return { sheet: error ? null : sheet, error };
+    });
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      user: { id: "user", displayName: "User" },
+      deferred: true,
+      editReply: jest.fn(),
+      followUp: jest.fn(),
+    };
+    await executeSwap(interaction as never, "reserve");
+    expect(sheet.reserves).toEqual([
+      {
+        userId: "user",
+        displayName: "Unknown user",
+        charNote: "Note",
+        isTbc: true,
+      },
+    ]);
+    expect(sheet.slots[0]!.signupUserId).toBeNull();
+  });
+
+  it.each([
+    ["reserve", "2", "without a second slot"],
+    ["reserve", undefined, "must be signed up"],
+    ["99", undefined, "slots does not exist"],
+    ["1", "reserve", "does not have a signup"],
+    ["1", "99", "slots does not exist"],
+  ])("rejects invalid swap %s / %s", async (first, second, message) => {
+    const sheet = createSheet();
+    sheet.slots = [
+      {
+        number: 1,
+        role: "Tank",
+        signupUserId: null,
+        signupDisplayName: null,
+        charNote: null,
+      },
+    ];
+    mutateSignupSheet.mockImplementation(async (_guild, _channel, mutate) => {
+      const error = mutate(sheet);
+      return { sheet: error ? null : sheet, error };
+    });
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      user: { id: "user", displayName: "User" },
+      deferred: true,
+      editReply: jest.fn(),
+      followUp: jest.fn(),
+    };
+    await executeSwap(interaction as never, first, second);
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      expect.stringContaining(message),
+    );
+  });
+
+  it("swaps a reserve into an occupied slot and preserves both notes", async () => {
+    const sheet = createSheet();
+    sheet.slots = [
+      {
+        number: 1,
+        role: "Tank",
+        signupUserId: "first",
+        signupDisplayName: "First",
+        charNote: "A",
+        isTbc: true,
+      },
+    ];
+    sheet.reserves = [
+      { userId: "second", displayName: "Second", charNote: "B", isTbc: false },
+    ];
+    mutateSignupSheet.mockImplementation(async (_guild, _channel, mutate) => {
+      const error = mutate(sheet);
+      return { sheet: error ? null : sheet, error };
+    });
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      user: { id: "user", displayName: "User" },
+      deferred: true,
+      editReply: jest.fn(),
+      followUp: jest.fn(),
+    };
+    await executeSwap(interaction as never, "1", "2");
+    expect(sheet.slots[0]).toMatchObject({
+      signupUserId: "second",
+      charNote: "B",
+      isTbc: false,
+    });
+    expect(sheet.reserves[0]).toMatchObject({
+      userId: "first",
+      charNote: "A",
+      isTbc: true,
+    });
+  });
+
+  it("toggles and clears selected slot and reserve TBC statuses", async () => {
+    const sheet = createSheet();
+    sheet.slots = [
+      {
+        number: 1,
+        role: "Tank",
+        signupUserId: "user",
+        signupDisplayName: "User",
+        charNote: null,
+        isTbc: false,
+      },
+    ];
+    sheet.reserves = [
+      { userId: "other", displayName: "Other", charNote: null, isTbc: true },
+    ];
+    mutateSignupSheet.mockImplementation(async (_guild, _channel, mutate) => {
+      const error = mutate(sheet);
+      return { sheet: error ? null : sheet, error };
+    });
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      user: { id: "user", displayName: "User" },
+      deferred: true,
+      editReply: jest.fn(),
+      followUp: jest.fn(),
+    };
+    await executeTbc(interaction as never, "1,2");
+    expect(sheet.slots[0]!.isTbc).toBe(true);
+    expect(sheet.reserves[0]!.isTbc).toBe(false);
+    await executeRemoveTbc(interaction as never, "1,2");
+    expect(sheet.slots[0]!.isTbc).toBe(false);
+    expect(sheet.reserves[0]!.isTbc).toBe(false);
+  });
+
+  it("removes selected character notes and rejects invalid positions", async () => {
+    const sheet = createSheet();
+    sheet.slots = [
+      {
+        number: 1,
+        role: "Tank",
+        signupUserId: "user",
+        signupDisplayName: "User",
+        charNote: "A",
+      },
+    ];
+    sheet.reserves = [{ userId: "other", displayName: "Other", charNote: "B" }];
+    mutateSignupSheet.mockImplementation(async (_guild, _channel, mutate) => {
+      const error = mutate(sheet);
+      return { sheet: error ? null : sheet, error };
+    });
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      user: { id: "user", displayName: "User" },
+      deferred: true,
+      editReply: jest.fn(),
+      followUp: jest.fn(),
+    };
+    await executeRemoveCharNote(interaction as never, "1,2");
+    expect(sheet.slots[0]!.charNote).toBeNull();
+    expect(sheet.reserves[0]!.charNote).toBeNull();
+    await executeRemoveCharNote(interaction as never, "bad,99");
+    expect(interaction.editReply).toHaveBeenLastCalledWith(
+      "These slot numbers do not exist: bad, 99.",
+    );
+  });
+
+  it("moves an invoker from reserve to an occupied slot", async () => {
+    const sheet = createSheet();
+    sheet.slots = [
+      {
+        number: 1,
+        role: "Tank",
+        signupUserId: "other",
+        signupDisplayName: "Other",
+        charNote: "old",
+      },
+    ];
+    sheet.reserves = [
+      { userId: "user", displayName: "User", charNote: "mine", isTbc: true },
+    ];
+    mutateSignupSheet.mockImplementation(async (_guild, _channel, mutate) => {
+      const error = mutate(sheet);
+      return { sheet: error ? null : sheet, error };
+    });
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      user: { id: "user", displayName: "User" },
+      deferred: true,
+      editReply: jest.fn(),
+      followUp: jest.fn(),
+    };
+    await executeSwap(interaction as never, "1");
+    expect(sheet.slots[0]).toMatchObject({
+      signupUserId: "user",
+      charNote: "mine",
+      isTbc: true,
+    });
+    expect(sheet.reserves).toEqual([
+      {
+        userId: "other",
+        displayName: "Other",
+        charNote: "old",
+        isTbc: undefined,
+      },
+    ]);
+  });
+
+  it("moves a replaced slot signup into the invoker's previous slot", async () => {
+    const sheet = createSheet();
+    sheet.slots = [
+      {
+        number: 1,
+        role: "Tank",
+        signupUserId: "other",
+        signupDisplayName: null,
+        charNote: "old",
+      },
+      {
+        number: 2,
+        role: "DPS",
+        signupUserId: "user",
+        signupDisplayName: "User",
+        charNote: "mine",
+      },
+    ];
+    mutateSignupSheet.mockImplementation(async (_guild, _channel, mutate) => {
+      const error = mutate(sheet);
+      return { sheet: error ? null : sheet, error };
+    });
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      user: { id: "user", displayName: "User" },
+      deferred: true,
+      editReply: jest.fn(),
+      followUp: jest.fn(),
+    };
+    await executeSwap(interaction as never, "1");
+    expect(sheet.slots[0]).toMatchObject({
+      signupUserId: "user",
+      charNote: "mine",
+    });
+    expect(sheet.slots[1]).toMatchObject({
+      signupUserId: "other",
+      signupDisplayName: "Unknown user",
+      charNote: "old",
+    });
+  });
+
+  it("refuses an ambiguous swap for a user with multiple signups", async () => {
+    const sheet = createSheet();
+    sheet.slots = [
+      {
+        number: 1,
+        role: "Tank",
+        signupUserId: "user",
+        signupDisplayName: "User",
+        charNote: null,
+      },
+      {
+        number: 2,
+        role: "DPS",
+        signupUserId: "user",
+        signupDisplayName: "User",
+        charNote: null,
+      },
+    ];
+    mutateSignupSheet.mockImplementation(async (_guild, _channel, mutate) => {
+      const error = mutate(sheet);
+      return { sheet: error ? null : sheet, error };
+    });
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      user: { id: "user", displayName: "User" },
+      deferred: true,
+      editReply: jest.fn(),
+      followUp: jest.fn(),
+    };
+    await executeSwap(interaction as never, "1");
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      expect.stringContaining("multiple signups"),
+    );
+    await executeSwap(interaction as never, "reserve");
+    expect(interaction.editReply).toHaveBeenLastCalledWith(
+      expect.stringContaining("multiple slot signups"),
+    );
+  });
+
+  it("updates character notes on a reserve and rejects absent positions", async () => {
+    const sheet = createSheet();
+    sheet.reserves = [{ userId: "user", displayName: "User", charNote: null }];
+    mutateSignupSheet.mockImplementation(async (_guild, _channel, mutate) => {
+      const error = mutate(sheet);
+      return { sheet: error ? null : sheet, error };
+    });
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      user: { id: "user", displayName: "User" },
+      deferred: true,
+      editReply: jest.fn(),
+      followUp: jest.fn(),
+    };
+    await executeCharNote(interaction as never, "  Mage  ");
+    expect(sheet.reserves[0]!.charNote).toBe("Mage");
+    await executeCharNote(interaction as never, "Priest", "1");
+    expect(sheet.reserves[0]!.charNote).toBe("Priest");
+    await executeCharNote(interaction as never, "Priest", "bad");
+    expect(interaction.editReply).toHaveBeenLastCalledWith(
+      "That slot does not exist.",
+    );
+  });
+
+  it("adds a reserve and reports a duplicate without changing the existing signup", async () => {
+    const sheet = createSheet();
+    getSignupSheet.mockResolvedValue(sheet);
+    mutateSignupSheet.mockImplementation(async (_guild, _channel, mutate) => {
+      const error = mutate(sheet);
+      return { sheet: error ? null : sheet, error };
+    });
+    const interaction = {
+      guildId: "guild-id",
+      channelId: "channel-id",
+      user: { id: "user", displayName: "User" },
+      deferred: true,
+      editReply: jest.fn(),
+      followUp: jest.fn(),
+    };
+    await executeAdd(interaction as never, "reserve", {
+      char: " Mage ",
+      tbc: true,
+    });
+    expect(sheet.reserves).toEqual([
+      { userId: "user", displayName: "User", charNote: "Mage", isTbc: true },
+    ]);
+    await executeAdd(interaction as never, "reserve");
+    expect(interaction.editReply).toHaveBeenLastCalledWith(
+      "That user is already a reserve.",
+    );
+  });
+
+  it("joins multiple open slots with deduplicated inputs and character details", async () => {
+    const sheet = createSheet();
+    sheet.slots = [
+      {
+        number: 1,
+        role: "Tank",
+        signupUserId: null,
+        signupDisplayName: null,
+        charNote: null,
+      },
+      {
+        number: 2,
+        role: "DPS",
+        signupUserId: null,
+        signupDisplayName: null,
+        charNote: null,
+      },
+    ];
+    const interaction = prepareAction(sheet);
+    await executeAdd(interaction as never, "1,2,1", {
+      char: " Mage ",
+      tbc: true,
+    });
+    expect(sheet.slots).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          number: 1,
+          signupUserId: "user",
+          charNote: "Mage",
+          isTbc: true,
+        }),
+        expect.objectContaining({
+          number: 2,
+          signupUserId: "user",
+          charNote: "Mage",
+          isTbc: true,
+        }),
+      ]),
+    );
+  });
+
+  it("does not overwrite a slot occupied between validation and mutation", async () => {
+    const sheet = createSheet();
+    sheet.slots = [
+      {
+        number: 1,
+        role: "Tank",
+        signupUserId: null,
+        signupDisplayName: null,
+        charNote: null,
+      },
+    ];
+    const interaction = prepareAction(sheet);
+    mutateSignupSheet.mockImplementation(async (_guild, _channel, mutate) => {
+      sheet.slots[0]!.signupUserId = "other";
+      const error = mutate(sheet);
+      return { sheet: error ? null : sheet, error };
+    });
+    await executeAdd(interaction as never, "1");
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      expect.stringContaining("just signed up by someone else"),
+    );
+    expect(sheet.slots[0]!.signupUserId).toBe("other");
+  });
+
+  it("rejects missing input and an unresolved target without mutating", async () => {
+    const interaction = {
+      ...prepareAction(createSheet()),
+      guild: { members: { fetch: jest.fn(async () => new Map()) } },
+    };
+    await executeAdd(interaction as never, "  ");
+    expect(interaction.editReply).toHaveBeenLastCalledWith(
+      expect.stringContaining("Provide a slot number"),
+    );
+    await executeAdd(interaction as never, "reserve @missing");
+    expect(interaction.editReply).toHaveBeenLastCalledWith(
+      expect.stringContaining("valid user mention"),
+    );
+    expect(mutateSignupSheet).not.toHaveBeenCalled();
+  });
+
+  it("removes selected party and reserve positions while preserving unrelated entries", async () => {
+    const sheet = createSheet();
+    sheet.slots = [
+      {
+        number: 1,
+        role: "Tank",
+        signupUserId: "user",
+        signupDisplayName: "User",
+        charNote: "A",
+      },
+      {
+        number: 2,
+        role: "DPS",
+        signupUserId: "other",
+        signupDisplayName: "Other",
+        charNote: "B",
+      },
+    ];
+    sheet.reserves = [{ userId: "third", displayName: "Third", charNote: "C" }];
+    const interaction = prepareAction(sheet);
+    await executeRemove(interaction as never, "1,3");
+    expect(sheet.slots[0]!.signupUserId).toBeNull();
+    expect(sheet.slots[1]!.signupUserId).toBe("other");
+    expect(sheet.reserves).toEqual([]);
+  });
+
+  it.each(["bad", "0", "3"])(
+    "rejects nonexistent removal position %s",
+    async (position) => {
+      const sheet = createSheet();
+      sheet.slots = [
+        {
+          number: 1,
+          role: "Tank",
+          signupUserId: "user",
+          signupDisplayName: "User",
+          charNote: null,
+        },
+      ];
+      const interaction = prepareAction(sheet);
+      await executeRemove(interaction as never, position);
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.stringContaining("positions do not exist"),
+      );
+      expect(sheet.slots[0]!.signupUserId).toBe("user");
+    },
+  );
+
+  it("removes only the invoker's reserve and handles an absent reserve", async () => {
+    const sheet = createSheet();
+    sheet.reserves = [
+      { userId: "user", displayName: "User", charNote: null },
+      { userId: "other", displayName: "Other", charNote: null },
+    ];
+    const interaction = prepareAction(sheet);
+    await executeRemove(interaction as never, "reserve");
+    expect(sheet.reserves.map((reserve) => reserve.userId)).toEqual(["other"]);
+    await executeRemove(interaction as never, "reserve");
+    expect(interaction.editReply).toHaveBeenLastCalledWith(
+      "You are not a reserve.",
+    );
+  });
+
+  it("clears the invoker's character notes from all of their signups", async () => {
+    const sheet = createSheet();
+    sheet.slots = [
+      {
+        number: 1,
+        role: "Tank",
+        signupUserId: "user",
+        signupDisplayName: "User",
+        charNote: "A",
+      },
+    ];
+    sheet.reserves = [{ userId: "user", displayName: "User", charNote: "B" }];
+    const interaction = prepareAction(sheet);
+    await executeRemoveCharNote(interaction as never);
+    expect(sheet.slots[0]!.charNote).toBeNull();
+    expect(sheet.reserves[0]!.charNote).toBeNull();
+    sheet.slots[0]!.signupUserId = "other";
+    sheet.reserves = [];
+    await executeRemoveCharNote(interaction as never);
+    expect(interaction.editReply).toHaveBeenLastCalledWith(
+      "You are not signed up or a reserve.",
+    );
+  });
+
+  it("toggles the invoker's own TBC flags and rejects an unsigned user", async () => {
+    const sheet = createSheet();
+    sheet.slots = [
+      {
+        number: 1,
+        role: "Tank",
+        signupUserId: "user",
+        signupDisplayName: "User",
+        charNote: null,
+        isTbc: false,
+      },
+    ];
+    sheet.reserves = [
+      { userId: "user", displayName: "User", charNote: null, isTbc: true },
+    ];
+    const interaction = prepareAction(sheet);
+    await executeTbc(interaction as never);
+    expect(sheet.slots[0]!.isTbc).toBe(true);
+    expect(sheet.reserves[0]!.isTbc).toBe(false);
+    await executeRemoveTbc(interaction as never);
+    expect(sheet.slots[0]!.isTbc).toBe(false);
+    sheet.slots[0]!.signupUserId = null;
+    sheet.reserves = [];
+    await executeTbc(interaction as never);
+    expect(interaction.editReply).toHaveBeenLastCalledWith(
+      "You are not signed up or a reserve.",
+    );
+    await executeRemoveTbc(interaction as never);
+    expect(interaction.editReply).toHaveBeenLastCalledWith(
+      "You are not signed up or a reserve.",
+    );
+  });
+
+  it("reports self-removal when the user has no signups", async () => {
+    const sheet = createSheet();
+    const interaction = prepareAction(sheet);
+    await executeRemove(interaction as never);
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      "You are not signed up or a reserve.",
+    );
+  });
+
+  it("clears an empty slot without notifying a participant", async () => {
+    const sheet = createSheet();
+    sheet.slots = [
+      {
+        number: 1,
+        role: "Tank",
+        signupUserId: null,
+        signupDisplayName: null,
+        charNote: "old",
+        isTbc: true,
+      },
+    ];
+    const interaction = prepareAction(sheet);
+    await executeRemove(interaction as never, "1");
+    expect(sheet.slots[0]).toMatchObject({
+      signupUserId: null,
+      charNote: null,
+      isTbc: false,
+    });
+    expect(interaction.followUp).not.toHaveBeenCalled();
+  });
+
+  it("rejects moving an already-reserved user to reserve again", async () => {
+    const sheet = createSheet();
+    sheet.slots = [
+      {
+        number: 1,
+        role: "Tank",
+        signupUserId: "user",
+        signupDisplayName: "User",
+        charNote: null,
+      },
+    ];
+    sheet.reserves = [{ userId: "user", displayName: "User", charNote: null }];
+    const interaction = prepareAction(sheet);
+    await executeSwap(interaction as never, "reserve");
+    expect(interaction.editReply).toHaveBeenCalledWith(
+      "You are already a reserve.",
+    );
+    await executeSwap(interaction as never, "1", "reserve");
+    expect(interaction.editReply).toHaveBeenLastCalledWith(
+      "That user is already a reserve.",
+    );
   });
 });
