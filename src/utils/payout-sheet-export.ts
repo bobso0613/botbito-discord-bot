@@ -2886,15 +2886,51 @@ export const planPayoutShareRelease = (
   };
 };
 
+const planTipRecipientRows = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  sheet: sheets_v4.Schema$Sheet,
+  grid: Grid,
+  worksheet: string,
+  boundary: number,
+  toTag: string,
+  recipient?: PayoutSheetMember,
+): { row: number; requests: Request[] } => {
+  let row = identityRows(grid, 2, 9).get(normalizeTag(toTag));
+  const requests: Request[] = [];
+  if (recipient) {
+    if (normalizeTag(recipient.discordTag) !== normalizeTag(toTag))
+      throw new Error("Recipient identity does not match the payout tag.");
+    const combined = spreadsheet.sheets?.find(
+      (candidate) => candidate.properties?.title === "Combined",
+    );
+    if (combined?.properties?.sheetId == null)
+      throw new Error("Combined worksheet not found.");
+    const guildRows = addMembers(sheet, grid, 2, 9, [recipient], { boundary });
+    row = guildRows.rows.get(normalizeTag(toTag));
+    const combinedRows = addMembers(
+      combined,
+      sheetGrid(combined),
+      0,
+      2,
+      [recipient],
+      { worksheet, requiredGuildRow: Math.max(...guildRows.rows.values()) + 1 },
+    );
+    requests.push(...guildRows.requests, ...combinedRows.requests);
+  }
+  if (row == null) throw new Error("The recipient has no payout row.");
+  return { row, requests };
+};
+
 /**
  * Plans sender deduction and recipient consolidation without changing the spreadsheet.
  * @param spreadsheet Current guild worksheet grid with evaluated share amounts and colors.
- * @param worksheet Configured guild worksheet name containing both payout identities.
+ * @param worksheet Configured guild worksheet name containing payout identities.
  * @param fromTag Sender's Discord tag, matched case-insensitively with or without a leading @.
  * @param toTag Recipient's Discord tag, matched using the same identity rules.
  * @param amount Positive whole zeny to transfer from the sender's available shares.
- * @returns Sender release plan, recipient cell updates and expected recipient Unclaimed balance.
- * @throws For self-tips, invalid amounts, missing identities, insufficient sender shares,
+ * @param recipient Optional resolved identity; when supplied, missing guild and Combined rows are planned before the credit.
+ * @returns Row updates, sender release plan, recipient updates and expected Unclaimed balance.
+ * @throws For self-tips, invalid amounts, a missing sender row, missing recipient identity, insufficient sender shares,
  * unsafe formatting, unevaluated amounts or an unsafe recipient balance.
  * Pending runs remain untouched; only ready recipient runs are consolidated into Unclaimed.
  */
@@ -2904,8 +2940,10 @@ export const planPayoutTip = (
   fromTag: string,
   toTag: string,
   amount: number,
+  recipient?: PayoutSheetMember,
 ): {
   sender: ReturnType<typeof planPayoutShareRelease>;
+  rowUpdates: Request[];
   recipientUpdates: Request[];
   recipientUnclaimed: number;
 } => {
@@ -2913,6 +2951,14 @@ export const planPayoutTip = (
     throw new Error("Tip amount must be a positive whole zeny amount.");
   if (normalizeTag(fromTag) === normalizeTag(toTag))
     throw new Error("You cannot tip yourself.");
+  const senderSheet = spreadsheet.sheets?.find(
+    (candidate) => candidate.properties?.title === worksheet,
+  );
+  if (
+    senderSheet &&
+    !identityRows(sheetGrid(senderSheet), 2, 9).has(normalizeTag(fromTag))
+  )
+    throw new Error("I cannot find your details in the payout sheet");
   const claimable = readPayoutWorksheetClaimable(
     spreadsheet,
     worksheet,
@@ -2933,8 +2979,15 @@ export const planPayoutTip = (
   )!;
   const grid = sheetGrid(sheet);
   const boundary = findUnclaimedColumn(grid[4] ?? []);
-  const row = identityRows(grid, 2, 9).get(normalizeTag(toTag));
-  if (row == null) throw new Error("The recipient has no payout row.");
+  const { row, requests: rowUpdates } = planTipRecipientRows(
+    spreadsheet,
+    sheet,
+    grid,
+    worksheet,
+    boundary,
+    toTag,
+    recipient,
+  );
   const cells = grid[row] ?? [];
   const cell = cells[boundary];
   const hasUnclaimed = Object.values(cell?.userEnteredValue ?? {}).some(
@@ -2984,7 +3037,48 @@ export const planPayoutTip = (
     },
   );
   if (update) recipientUpdates.push(update);
-  return { sender, recipientUpdates, recipientUnclaimed: remaining };
+  return {
+    sender,
+    rowUpdates,
+    recipientUpdates,
+    recipientUnclaimed: remaining,
+  };
+};
+
+/**
+ * Confirms both recipient identities and the Combined lookup after creating payout rows.
+ * @param spreadsheet Fresh spreadsheet snapshot after the tip batch.
+ * @param worksheet Configured guild payout worksheet.
+ * @param recipient Identity whose new rows must be verified.
+ * @throws When a worksheet, recipient row, or valid Combined lookup is missing.
+ */
+export const assertPayoutTipRecipientRows = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  worksheet: string,
+  recipient: PayoutSheetMember,
+): void => {
+  const sheet = spreadsheet.sheets?.find(
+    (candidate) => candidate.properties?.title === worksheet,
+  );
+  const combined = spreadsheet.sheets?.find(
+    (candidate) => candidate.properties?.title === "Combined",
+  );
+  if (!sheet || !combined)
+    throw new Error("Payout worksheets not found after tip.");
+  const guildRow = identityRows(sheetGrid(sheet), 2, 9).get(
+    normalizeTag(recipient.discordTag),
+  );
+  const combinedGrid = sheetGrid(combined);
+  const combinedRows = identityRows(combinedGrid, 0, 2);
+  if (guildRow == null || !combinedRows.has(normalizeTag(recipient.discordTag)))
+    throw new Error("The recipient's payout rows could not be confirmed.");
+  validateExistingCombinedMembers(
+    combinedGrid,
+    combinedRows,
+    [recipient],
+    worksheet,
+    guildRow + 1,
+  );
 };
 
 /**

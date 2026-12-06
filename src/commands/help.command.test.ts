@@ -22,6 +22,8 @@ describe("help command", () => {
       expected: [
         "positive whole zeny",
         "recipient",
+        "sender needs a payout row",
+        "missing recipient rows are added to the guild and Combined sheets",
         "**touser** (required)",
         "**amount** (required)",
         "ephemeral",

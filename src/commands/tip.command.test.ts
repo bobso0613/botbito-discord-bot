@@ -278,6 +278,7 @@ describe("tip command", () => {
     );
   });
   test.each([
+    "I cannot find your details in the payout sheet",
     "Unclaimed is insufficient to cover the requested amount. Current Unclaimed balance: `1,500 z`.",
     "Insufficient claimable shares: your requested tip exceeds your balance of `1,800 z`.",
     "The recipient has no payout row",

@@ -358,6 +358,48 @@ describe("share status service", () => {
     expect(readReadyFinalizationPayout).not.toHaveBeenCalled();
   });
 
+  it.each([
+    undefined,
+    { status: "cancelled", sheets: "manual", completed: true, locked: true },
+    { status: "ready", sheets: "manual", completed: false, locked: true },
+    { status: "ready", sheets: "manual", completed: true, locked: false },
+  ] as const)(
+    "rejects incomplete or non-ready notification recovery state",
+    async (state) => {
+      thread.locked = true;
+      entry.shareFinalization = state;
+      await expect(
+        sendShareNotification(createInteraction() as never),
+      ).rejects.toThrow("locked, completed Ready payout");
+      expect(readReadyFinalizationPayout).not.toHaveBeenCalled();
+    },
+  );
+
+  it("uses saved synced identities and amounts for an authorized manager", async () => {
+    thread.locked = true;
+    const snapshot = entry.sheetsSync!;
+    snapshot.syncedMembers = snapshot.members;
+    snapshot.members = undefined;
+    entry.participantUserIds = undefined;
+    entry.shareFinalization = {
+      status: "ready",
+      sheets: "manual",
+      completed: true,
+      locked: true,
+      payoutTotals: { totalEarned: 200_000, reimbursements: 50_000 },
+      shareAmounts: {
+        "111": { thisRun: 100_000, totalUnclaimed: 250_000 },
+        "222": { thisRun: 50_000, totalUnclaimed: 300_000 },
+      },
+    };
+    const interaction = createInteraction("manager", true);
+    await sendShareNotification(interaction as never);
+    expect(readReadyFinalizationPayout).not.toHaveBeenCalled();
+    expect(thread.send.mock.calls[0]![0].content).toContain("Alice");
+    expect(interaction.usersFetch).toHaveBeenCalledWith("111");
+    expect(interaction.usersFetch).toHaveBeenCalledWith("222");
+  });
+
   it("does not resend failed or interrupted delivery attempts", async () => {
     thread.locked = true;
     entry.shareFinalization = {
