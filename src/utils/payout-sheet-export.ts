@@ -17,6 +17,7 @@ import {
   READY_SHARE_COLOR,
   NO_SHARE_COLOR,
 } from "../constants/payout-sheet-export.js";
+import { formatZeny } from "./format-zeny.js";
 
 export {
   PAYOUT_EXPORT_METADATA_KEY,
@@ -2764,7 +2765,7 @@ const selectReleaseAmounts = (
       Math.abs(amount) > Math.abs(unclaimed)
     ) {
       throw new Error(
-        "Unclaimed is insufficient to cover the requested amount.",
+        `Unclaimed is insufficient to cover the requested amount. Current Unclaimed balance: ${formatZeny(unclaimed)}.`,
       );
     }
     return { readyColumns: [], readyTotal: 0, remaining: unclaimed - amount };
@@ -2912,6 +2913,15 @@ export const planPayoutTip = (
     throw new Error("Tip amount must be a positive whole zeny amount.");
   if (normalizeTag(fromTag) === normalizeTag(toTag))
     throw new Error("You cannot tip yourself.");
+  const claimable = readPayoutWorksheetClaimable(
+    spreadsheet,
+    worksheet,
+    fromTag,
+  );
+  if (amount > claimable)
+    throw new Error(
+      `Insufficient claimable shares: your requested tip exceeds your balance of ${formatZeny(claimable)}.`,
+    );
   const sender = planPayoutShareRelease(
     spreadsheet,
     worksheet,
