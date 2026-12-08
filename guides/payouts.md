@@ -24,13 +24,21 @@ For an uncertain result, do not repeat the command. An administrator must inspec
 
 ### Balances and Releases
 
+#### Native color summaries (recommended)
+
+Follow [Native payout summaries](native-payout-summaries.md) to audit and migrate the three status columns. Colors remain the status source; ordinary `SUM` formulas reference the matching cells without calling Apps Script for every total. Distributed still subtracts Unclaimed. Install the manual-format change trigger and use **Refresh totals** after recoloring if the trigger has not finished. Bot/API writes do not fire that trigger: the bot maintains summary formulas in the same atomic batch as its own changes.
+
+On explicitly migrated worksheets, releases, tips and Ready/no-share finalization **do not insert or delete artificial recalculation columns**, so their 60-second structural timeouts and temporary-column marker checks are skipped entirely. Actual new-run/spacer insertion and cancelled-run deletion still happen when required. Recalculation verification remains limited to eight reads but uses **250 ms** between reads instead of two seconds; API request duration is additional. The bot never confirms an unverified financial change. Uncertain writes still require inspection, not retrying the command.
+
+Migrated mutations validate summary membership against current colors and reject stale formulas or invalid colored financial cells before writing. Run **Refresh totals** to repair stale membership. Do not edit the sheet during financial commands: script locks and the bot queue do not lock each other. Unmigrated worksheets retain the legacy custom-function recalculation and recovery behavior described below. Deploy bot support before migrating any live tab, and keep a backup and the legacy custom function until rollout is verified.
+
 Payout data is read from the `Combined` sheet over the `A:ZZ` range.
 
 - Row 1 contains guild IDs, each marking the start of that guild's payout columns.
 - Row 2 contains the payout headers: `Pending`, `Share Ready`, and `Distributed`.
 - Column A contains Discord tags, such as `@username`.
 
-For `/payout`, the bot finds the invoking user's Discord tag in column A, selects the status columns belonging to the server where the command was run, and displays those three values and any currently vending threads. The optional `user` selects another member and always produces a public reply; `sendprivately` applies only when looking up yourself. Empty or invalid cells are treated as `0 z`.
+For `/payout`, the bot finds the invoking user's Discord tag in column A, selects the status columns belonging to the server where the command was run, and displays those three values and any currently vending threads. The optional `user` selects another member and always produces a public reply; `sendprivately` applies only when looking up yourself. Empty cells and legacy nonnumeric placeholders retain their zero behavior, but `Loading...` and Sheets error values now report unavailable totals instead of silently appearing as zero. `/payoutsummary` also refuses those error values rather than omitting a member's balance.
 
 For partial releases from yellow runs, the worksheet's Distributed calculation must subtract the participant's Unclaimed balance from the green run total, and Combined must reflect that calculation. For example, the supplied worksheet uses `sumByColor(..., "#00ff00")-AE33`, with `AE33` as Unclaimed. This subtraction also handles negative remainders. Verify these formulas in each configured worksheet and its Combined mapping before using releases; the bot verifies evaluated balances after writing but does not validate the live formulas beforehand.
 

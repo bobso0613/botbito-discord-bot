@@ -6,12 +6,18 @@ import type { PayoutDetails, PayoutLookup } from "../types/payout.js";
 import { logger } from "../utils/logger.js";
 import {
   buildPendingShareCell,
+  PENDING_SHARE_COLOR,
   PAYOUT_EXPORT_METADATA_KEY,
   READY_SHARE_COLOR,
   NO_SHARE_COLOR,
   PAYOUT_RELEASE_TEMPORARY_COLUMN_KEY,
   PAYOUT_RELEASE_DELETION_KEY,
 } from "../utils/payout-sheet-export.js";
+import {
+  NATIVE_PAYOUT_METADATA_KEY,
+  NATIVE_PAYOUT_SOURCE_METADATA_KEY,
+  nativePayoutFormula,
+} from "../utils/payout-native-summaries.js";
 
 jest.unstable_mockModule("../config/discord-settings.js", () => ({
   DISCORD_SETTINGS: {
@@ -269,6 +275,98 @@ describe("payout Sheets synchronization", () => {
     };
     return after;
   };
+  const nativeGrid = (spreadsheet: sheets_v4.Schema$Spreadsheet) => {
+    const sheet = spreadsheet.sheets![0]!;
+    sheet.properties!.gridProperties!.columnCount = 13;
+    sheet.developerMetadata = (sheet.developerMetadata ?? []).filter(
+      (entry) => ![NATIVE_PAYOUT_METADATA_KEY, NATIVE_PAYOUT_SOURCE_METADATA_KEY].includes(entry.metadataKey ?? ""),
+    );
+    sheet.developerMetadata.push({
+      metadataKey: NATIVE_PAYOUT_METADATA_KEY,
+      metadataValue: '{"startColumn":4,"endOffset":1}',
+      location: { sheetId: 1 },
+    });
+    sheet.developerMetadata.push({
+      metadataKey: NATIVE_PAYOUT_SOURCE_METADATA_KEY,
+      metadataValue: "start",
+      visibility: "DOCUMENT",
+      location: { dimensionRange: { sheetId: 1, dimension: "COLUMNS", startIndex: 4, endIndex: 5 } },
+    });
+    const rows = sheet.data![0]!.rowData!;
+    ["Pending", "Share Ready", "Distributed"].forEach((header, index) => {
+      rows[8]!.values![10 + index] = { userEnteredValue: { stringValue: header } };
+    });
+    rows.forEach((row, index) => {
+      if (index < 9 || !row.values?.[2]?.userEnteredValue?.stringValue) return;
+      const colors = [PENDING_SHARE_COLOR, READY_SHARE_COLOR, NO_SHARE_COLOR];
+      colors.forEach((color, status) => {
+        const columns = [4, 5, 6, 7, 8].filter((column) =>
+          JSON.stringify(row.values?.[column]?.userEnteredFormat?.backgroundColor) === JSON.stringify(color));
+        row.values![10 + status] = {
+          userEnteredValue: { formulaValue: nativePayoutFormula(columns, index, status === 2 ? 7 : undefined) },
+        };
+      });
+    });
+    return spreadsheet;
+  };
+  it("releases migrated shares in one write with no temporary column or marker cleanup", async () => {
+    const before = tipGrid();
+    const combined = before.sheets![1]!.data![0]!.rowData![2]!.values!;
+    combined[2] = { effectiveValue: { numberValue: 100_000 } };
+    combined[3] = { effectiveValue: { numberValue: 0 } };
+    const after = structuredClone(before);
+    after.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat = {
+      backgroundColor: NO_SHARE_COLOR,
+    };
+    readPayoutSpreadsheet.mockResolvedValueOnce(nativeGrid(before)).mockResolvedValue(nativeGrid(after));
+    getPayoutDetails.mockResolvedValue({ pending: 0, shareReady: 0, distributed: 100_000, currency: "z" });
+    await expect(releasePayoutShares("499171225046876170", "alice", "all"))
+      .resolves.toMatchObject({ released: 100_000 });
+    expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(1);
+    const [requests, timeout] = writePayoutSpreadsheet.mock.calls[0]!;
+    expect(timeout).toBeUndefined();
+    expect(requests.some((request) => request.insertDimension || request.deleteDimension)).toBe(false);
+    expect(JSON.stringify(requests)).toContain("=SUM(G10)-H10");
+  });
+  it("rejects stale native financial preflight without writing or blocking the queue", async () => {
+    const before = nativeGrid(tipGrid());
+    before.sheets![0]!.data![0]!.rowData![9]!.values![11]!.userEnteredValue = { formulaValue: "=0" };
+    const combined = before.sheets![1]!.data![0]!.rowData![2]!.values!;
+    combined[3] = { effectiveValue: { numberValue: 0 } };
+    readPayoutSpreadsheet.mockResolvedValue(before);
+    await expect(releasePayoutShares("499171225046876170", "alice", "all")).rejects.toThrow("Refresh totals");
+    expect(writePayoutSpreadsheet).not.toHaveBeenCalled();
+    await expect(queuePayoutSheetOperation(async () => "available")).resolves.toBe("available");
+  });
+  it("tips migrated shares without artificial structural writes while retaining the ledger marker", async () => {
+    readPayoutSpreadsheet.mockResolvedValueOnce(nativeGrid(tipGrid())).mockResolvedValue(nativeGrid(tipAfterGrid()));
+    const persist = jest.fn<(status: string) => Promise<void>>().mockResolvedValue();
+    await expect(transferPayoutTip("499171225046876170", "alice", "bob", 100, "native-tip", persist))
+      .resolves.toMatchObject({ fromUser: 99_900, toUser: 100 });
+    expect(persist.mock.calls.map(([status]) => status)).toEqual(["pending", "confirmed"]);
+    expect(JSON.stringify(writePayoutSpreadsheet.mock.calls[0]![0])).toContain("botbito-tip-id");
+    expect(writePayoutSpreadsheet.mock.calls.flatMap(([requests]) => requests)
+      .some((request) => request.insertDimension || request.deleteDimension)).toBe(false);
+    expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(2);
+    expect(getVerifiedClaimablePayout).toHaveBeenCalledWith(
+      { guildId: "499171225046876170", discordTag: "alice" }, 99_900, 8, 250,
+    );
+  });
+  it("finalizes native Ready shares and summaries in a single batch", async () => {
+    const before = nativeGrid(grid(true));
+    const after = structuredClone(before);
+    after.sheets![0]!.data![0]!.rowData![9]!.values![6]!.userEnteredFormat = { backgroundColor: READY_SHARE_COLOR };
+    after.sheets![1]!.data![0]!.rowData![2]!.values![2]!.effectiveValue = { numberValue: 350_000 };
+    readPayoutSpreadsheet.mockResolvedValueOnce(before).mockResolvedValue(nativeGrid(after));
+    await expect(finalizePayoutExport(
+      "FSN 2026", "499171225046876170", "thread",
+      { ...snapshot(), status: "synced" }, "ready",
+    )).resolves.toMatchObject({ shareAmounts: [{ thisRun: 100_000, totalUnclaimed: 350_000, userId: "111" }] });
+    expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(1);
+    const requests = writePayoutSpreadsheet.mock.calls[0]![0];
+    expect(requests.some((request) => request.insertDimension || request.deleteDimension)).toBe(false);
+    expect(JSON.stringify(requests)).toContain("=SUM(G10)");
+  });
   it("writes both tip balances and its ledger identifier atomically, then verifies both rows", async () => {
     const before = tipGrid();
     const after = structuredClone(before);

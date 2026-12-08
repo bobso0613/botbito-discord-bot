@@ -36,6 +36,17 @@ describe("payout service", () => {
       currency: "z",
     });
   });
+  it.each(["Loading...", "#ERROR!", "#REF!", "#VALUE!"])(
+      "does not display %s as a zero payout or omit it from a summary",
+      async (value) => {
+        const rows = sheetRows.map((row) => [...row]);
+        rows[2]![2] = value;
+        readCombinedPayoutSheetRows.mockResolvedValue(rows);
+        await expect(getPayoutDetails({ guildId: "guild-a", discordTag: "alice" }))
+          .rejects.toThrow("unavailable");
+        await expect(getPayoutSummary("guild-a")).rejects.toThrow("unavailable");
+      },
+  );
   it("distinguishes missing Combined data from a genuine zero claimable balance", async () => {
     await expect(
       getClaimablePayoutBalance({ guildId: "guild-a", discordTag: "missing" }),

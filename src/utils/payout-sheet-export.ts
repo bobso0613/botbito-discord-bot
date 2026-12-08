@@ -18,6 +18,22 @@ import {
   NO_SHARE_COLOR,
 } from "../constants/payout-sheet-export.js";
 import { formatZeny } from "./format-zeny.js";
+import {
+  findUnclaimedColumn,
+  payoutCellText,
+  payoutColumnLabel,
+  sheetGrid,
+} from "./payout-sheet.js";
+export {
+  findUnclaimedColumn,
+  payoutCellText,
+  payoutColumnLabel,
+  sheetGrid,
+} from "./payout-sheet.js";
+import {
+  hasNativePayoutSummaries,
+  withNativePayoutSummaries,
+} from "./payout-native-summaries.js";
 
 export {
   PAYOUT_EXPORT_METADATA_KEY,
@@ -25,46 +41,6 @@ export {
   READY_SHARE_COLOR,
   NO_SHARE_COLOR,
 } from "../constants/payout-sheet-export.js";
-
-/** Converts a zero-based column index to an A1 column label. */
-export const payoutColumnLabel = (index: number): string => {
-  let number = index + 1;
-  let label = "";
-  while (number > 0) {
-    number -= 1;
-    label = String.fromCodePoint(65 + (number % 26)) + label;
-    number = Math.floor(number / 26);
-  }
-  return label;
-};
-
-/** Reads evaluated or literal text without treating numeric financial cells as identities. */
-export const payoutCellText = (cell?: sheets_v4.Schema$CellData): string =>
-  String(
-    cell?.effectiveValue?.stringValue ??
-      cell?.userEnteredValue?.stringValue ??
-      "",
-  );
-
-/**
- * Locates the unique Unclaimed boundary in the row-5 headers.
- * @param cells Header cells in absolute column order.
- * @returns Zero-based boundary after the run area beginning at F.
- * @throws When the header is missing, duplicated, or outside the expected layout.
- */
-export const findUnclaimedColumn = (
-  cells: sheets_v4.Schema$CellData[],
-): number => {
-  const matches = cells.flatMap((cell, index) =>
-    payoutCellText(cell).trim().toLowerCase() === "unclaimed" ? [index] : [],
-  );
-  if (matches.length !== 1 || matches[0]! <= 5) {
-    throw new Error(
-      "Expected exactly one Unclaimed header after column F in row 5.",
-    );
-  }
-  return matches[0]!;
-};
 
 /**
  * Builds the default purple share formula using fixed total/reimbursement rows.
@@ -159,20 +135,6 @@ export const validatePendingShareCell = (
 
 const normalizeTag = (tag: string): string =>
   tag.trim().replace(/^@/, "").toLowerCase();
-
-const sheetGrid = (sheet: sheets_v4.Schema$Sheet): Grid => {
-  const rows: Grid = [];
-  for (const data of sheet.data ?? []) {
-    for (const [offset, row] of (data.rowData ?? []).entries()) {
-      const index = (data.startRow ?? 0) + offset;
-      rows[index] ??= [];
-      for (const [column, cell] of (row.values ?? []).entries()) {
-        rows[index]![(data.startColumn ?? 0) + column] = cell ?? {};
-      }
-    }
-  }
-  return rows;
-};
 
 const cellUpdate = (
   sheetId: number,
@@ -269,12 +231,63 @@ const mirroredIdentityColumns = (
   return columns;
 };
 
-const isGuildSummaryFormula = (
+const isNativeSummaryReference = (
+  reference: string,
+  row: number,
+  boundary?: number,
+): boolean => {
+  const match = /^\$?([A-Z]+)(\d+)$/i.exec(reference);
+  if (!match || Number(match[2]) !== row) return false;
+  const column = [...match[1]!.toUpperCase()].reduce(
+    (value, character) => value * 26 + character.codePointAt(0)! - 64,
+    0,
+  ) - 1;
+  return column >= 4 && (boundary == null || column <= boundary + 1);
+};
+
+const isNativeGuildSummaryFormula = (
   formula: string,
   row: number,
   boundary?: number,
 ): boolean => {
+  const [body = "", deduction, ...extra] = formula.toUpperCase().split("-");
+  if (extra.length) return false;
+  if (deduction !== undefined && !isNativeSummaryReference(deduction, row, boundary))
+    return false;
+  if (body === "=0") return true;
+  if (!body.startsWith("=SUM(") || !body.endsWith(")")) return false;
+  return body.slice(5, -1).split(",").every((term) => {
+    const references = term.split(":");
+    return references.length <= 2 &&
+      references.every((reference) => isNativeSummaryReference(reference, row, boundary));
+  });
+};
+
+const isGuildSummaryBoundary = (
+  end: string,
+  deduction: string | undefined,
+  boundary?: number,
+): boolean => {
+  if (boundary == null) return true;
+  const endColumn = end.replace(/[$\d]/g, "").toUpperCase();
+  const endIndex = [...endColumn].reduce(
+    (index, character) => index * 26 + character.codePointAt(0)! - 64,
+    0,
+  ) - 1;
+  if (endIndex < 5 || endIndex > boundary + 1) return false;
+  return !deduction ||
+    deduction.replace(/[$\d]/g, "").toUpperCase() === payoutColumnLabel(boundary);
+};
+
+const isGuildSummaryFormula = (
+  formula: string,
+  row: number,
+  boundary?: number,
+  native = false,
+): boolean => {
   const normalized = formula.replace(/\s+/g, "");
+  if (native && !normalized.toLowerCase().startsWith("=sumbycolor("))
+    return isNativeGuildSummaryFormula(normalized, row, boundary);
   const sum =
     /^=SUM\((\$?[DEF]\d+):(\$?[A-Z]+\d+)\)(?:-(\$?[A-Z]+\d+))?$/i.exec(
       normalized,
@@ -297,22 +310,7 @@ const isGuildSummaryFormula = (
     )
   )
     return false;
-  const endColumn = end.replace(/[$\d]/g, "").toUpperCase();
-  if (boundary != null) {
-    const endIndex =
-      [...endColumn].reduce(
-        (index, character) => index * 26 + character.codePointAt(0)! - 64,
-        0,
-      ) - 1;
-    if (endIndex < 5 || endIndex > boundary + 1) return false;
-    if (
-      deduction &&
-      deduction.replace(/[$\d]/g, "").toUpperCase() !==
-        payoutColumnLabel(boundary)
-    )
-      return false;
-  }
-  return true;
+  return isGuildSummaryBoundary(end, deduction, boundary);
 };
 
 const validateGuildFormulaTemplate = (
@@ -320,10 +318,11 @@ const validateGuildFormulaTemplate = (
   template: number,
   boundary: number,
   mirroredColumns: Map<number, "name" | "discord">,
+  native = false,
 ): void => {
   for (const { column, formula } of formulas) {
     if (column <= boundary || mirroredColumns.has(column)) continue;
-    if (!isGuildSummaryFormula(formula, template + 1, boundary)) {
+    if (!isGuildSummaryFormula(formula, template + 1, boundary, native)) {
       throw new Error(
         `Guild template ${payoutColumnLabel(column)}${template + 1} must use row-relative SUM formulas, supported sumByColor formulas, or mirrored identities; update Google Sheets manually.`,
       );
@@ -799,7 +798,10 @@ const addMembers = (
         "The Share Total formula template is missing; update Google Sheets manually.",
       );
     }
-    validateGuildFormulaTemplate(formulas, template, boundary, mirroredColumns);
+    validateGuildFormulaTemplate(
+      formulas, template, boundary, mirroredColumns,
+      hasNativePayoutSummaries({ sheets: [sheet] }, sheet.properties!.title!),
+    );
   }
   validateFormulaTemplate(
     formulas,
@@ -953,6 +955,7 @@ const aggregateAdjustments = (
   addedColumns = 1,
 ): Request[] => {
   const requests: Request[] = [];
+  const native = hasNativePayoutSummaries({ sheets: [sheet] }, sheet.properties!.title!);
   const previous = payoutColumnLabel(boundary - 1);
   const inserted = payoutColumnLabel(boundary + addedColumns - 1);
   const endingBefore = new RegExp(
@@ -967,6 +970,9 @@ const aggregateAdjustments = (
     cells.forEach((cell, column) => {
       const formula = cell.userEnteredValue?.formulaValue;
       if (!formula || column <= boundary || row < 9) return;
+      if (native && ["pending", "share ready", "distributed"].includes(
+        payoutCellText(grid[8]?.[column]).trim().toLowerCase(),
+      )) return;
       if (hasTextBasedRange(formula)) {
         throw new Error(
           "A summary formula uses a text-based range that cannot safely shift; update Google Sheets manually.",
@@ -1982,7 +1988,7 @@ export const planPayoutSheetExport = (
       ),
     );
   }
-  return requests;
+  return withNativePayoutSummaries(spreadsheet, requests);
 };
 
 /** Exact configured worksheet grid and column resolved from export metadata or its unique note. */
@@ -3347,7 +3353,7 @@ export const readPayoutFinalizationShareAmounts = (
  * @param worksheet Configured guild worksheet that must own the Export ID.
  * @param identifier Saved Export ID from the payout starter post and history.
  * @param status Terminal share status to apply.
- * @returns Formatting updates followed by a temporary insert/delete trigger, or one exact deletion.
+ * @returns Atomic native updates, legacy recalculation requests, or the exact run deletion.
  * @throws When the Export ID or worksheet layout is ambiguous or unsafe.
  */
 export const planPayoutSheetFinalization = (
@@ -3362,7 +3368,7 @@ export const planPayoutSheetFinalization = (
     identifier,
   );
   if (status === "cancelled") {
-    return [
+    return withNativePayoutSummaries(spreadsheet, [
       {
         deleteDimension: {
           range: {
@@ -3373,7 +3379,7 @@ export const planPayoutSheetFinalization = (
           },
         },
       },
-    ];
+    ]);
   }
   if (status === "done-no-share") {
     assertNoShareParticipantCellsEmpty(grid, column);
@@ -3423,6 +3429,9 @@ export const planPayoutSheetFinalization = (
     );
   }
 
+  if (hasNativePayoutSummaries(spreadsheet, worksheet)) {
+    return withNativePayoutSummaries(spreadsheet, requests);
+  }
   const recalcColumn = column + 1;
   const temporaryColumnRange = {
     sheetId,
