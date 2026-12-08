@@ -156,6 +156,7 @@ export const getPayoutSummary = async (
     payoutColumn === -1
       ? []
       : playerRows
+          .filter((row) => Boolean(row[0]?.trim()))
           .map((row) => ({
             displayName: row[0]?.trim(),
             discordTag: row[0]?.trim(),

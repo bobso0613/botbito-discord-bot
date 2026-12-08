@@ -15,6 +15,8 @@ import {
 import type { Command } from "../types/command.js";
 import type { PayoutDetails } from "../types/payout.js";
 import { getInteractionContext } from "../utils/interaction-context.js";
+import { logger } from "../utils/logger.js";
+import { PayoutFinalizationAmountsNotReadyError } from "../utils/payout-sheet-export.js";
 
 export type PayoutInteraction = ChatInputCommandInteraction | ButtonInteraction;
 
@@ -44,7 +46,16 @@ export const sendPayout = async (
   await interaction.deferReply(
     isPrivate ? { flags: MessageFlags.Ephemeral } : {},
   );
-  await renderPayout(interaction, isPrivate, selectedUser);
+  try {
+    await renderPayout(interaction, isPrivate, selectedUser);
+  } catch (error) {
+    if (!(error instanceof PayoutFinalizationAmountsNotReadyError)) throw error;
+    logger.warn("Payout totals are unavailable:", error);
+    await interaction.editReply({
+      content: "Payout totals are unavailable right now. Please try again shortly.",
+      allowedMentions: { parse: [] },
+    });
+  }
 };
 
 /**

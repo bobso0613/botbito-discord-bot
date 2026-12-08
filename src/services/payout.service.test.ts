@@ -151,6 +151,25 @@ describe("payout service", () => {
     });
   });
 
+  it("skips untagged rows before parsing unavailable summary amounts", async () => {
+    readCombinedPayoutSheetRows.mockResolvedValueOnce([
+      ...sheetRows,
+      ["", "0", "#REF!"],
+      ["   ", "0", "Loading..."],
+      [],
+    ]);
+
+    await expect(getPayoutSummary("guild-a")).resolves.toEqual({
+      amount: "shareReady",
+      payouts: [
+        { displayName: "@bob", discordTag: "@bob", amount: 500 },
+        { displayName: "@alice", discordTag: "@alice", amount: 200 },
+      ],
+      total: 700,
+      currency: "z",
+    });
+  });
+
   it.each([
     ["pending", 100, 0, 100],
     ["distributed", 300, 0, 300],
