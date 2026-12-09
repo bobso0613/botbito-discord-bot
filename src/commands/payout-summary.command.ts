@@ -11,12 +11,15 @@ import type {
   PayoutAmount,
   PayoutSort,
   PayoutSortDirection,
+  PayoutSummary,
 } from "../types/payout.js";
 import {
   getDisplayNameByDiscordTag,
   resolvePayoutDisplayName,
 } from "../utils/guild-members.js";
 import { getInteractionContext } from "../utils/interaction-context.js";
+import { logger } from "../utils/logger.js";
+import { PayoutFinalizationAmountsNotReadyError } from "../utils/payout-sheet-export.js";
 import { sortPayouts } from "../utils/payout-summary.js";
 
 /** Lists the guild payout summary from any channel in a supported guild. */
@@ -89,12 +92,23 @@ export const payoutSummaryCommand: Command = {
       "amount") as PayoutSort;
     const direction = (interaction.options.getString("direction") ??
       "desc") as PayoutSortDirection;
-    const summary = await getPayoutSummary(
-      interaction.guildId,
-      amount,
-      sortBy,
-      direction,
-    );
+    let summary: PayoutSummary;
+    try {
+      summary = await getPayoutSummary(
+        interaction.guildId,
+        amount,
+        sortBy,
+        direction,
+      );
+    } catch (error) {
+      if (!(error instanceof PayoutFinalizationAmountsNotReadyError)) throw error;
+      logger.warn("Payout summary totals are unavailable:", error);
+      await interaction.editReply({
+        content: "Payout totals are unavailable right now. Please try again shortly.",
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
     const displayNameByDiscordTag = await getDisplayNameByDiscordTag(
       interaction.guild,
     );

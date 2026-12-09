@@ -102,7 +102,7 @@ const collectSheetMetadata = (sheet: sheets_v4.Schema$Sheet): void => {
 
 /**
  * Reads the configured guild tab and Combined, or all tabs for a retained identity migration.
- * Includes formulas, effective colors, notes, hidden-column state, and developer metadata.
+ * Includes formulas, colors, conditional-format ranges, notes, hidden state, and metadata.
  * @param worksheet Guild worksheet selected by payoutWorksheets in Discord settings.
  * @param includeAllWorksheets Include other guild identities to preserve cross-guild balances on rename.
  * @returns Grid data and properties required to build one atomic batch.
@@ -121,7 +121,7 @@ export const readPayoutSpreadsheet = async (
         : { ranges: [`'${worksheet.replaceAll("'", "''")}'`, "'Combined'"] }),
       includeGridData: true,
       fields:
-        "sheets(properties,developerMetadata,data(startRow,startColumn,columnMetadata(hiddenByUser,developerMetadata),rowData(values(userEnteredValue,effectiveValue,userEnteredFormat(backgroundColor,backgroundColorStyle),effectiveFormat(backgroundColor,backgroundColorStyle),note))))",
+        "sheets(properties,developerMetadata,conditionalFormats(ranges),data(startRow,startColumn,columnMetadata(hiddenByUser,developerMetadata),rowData(values(userEnteredValue,effectiveValue,userEnteredFormat(backgroundColor,backgroundColorStyle),effectiveFormat(backgroundColor,backgroundColorStyle),note))))",
     },
     { timeout: 60_000, retry: false },
   );

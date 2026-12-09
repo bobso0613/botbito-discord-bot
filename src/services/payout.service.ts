@@ -16,6 +16,7 @@ import {
   findPayoutRow,
   parseZeny,
 } from "../utils/payout-sheet.js";
+import { PayoutFinalizationAmountsNotReadyError } from "../utils/payout-sheet-export.js";
 import { sortPayouts } from "../utils/payout-summary.js";
 import { readCombinedPayoutSheetRows } from "./google-sheets.service.js";
 
@@ -28,6 +29,14 @@ export type {
   PayoutSortDirection,
   ShareReadyPayout,
 } from "../types/payout.js";
+
+const parseAvailablePayout = (value: string | undefined): number => {
+  if (/^(?:#|loading\b)/i.test(value?.trim() ?? ""))
+    throw new PayoutFinalizationAmountsNotReadyError(
+      "Payout totals are unavailable while Google Sheets recalculates or reports an error.",
+    );
+  return parseZeny(value);
+};
 
 /**
  * Gets a member's payout balances for the guild where they invoked the command.
@@ -47,7 +56,7 @@ export const getPayoutDetails = async (
     const statusColumn = statusRow.findIndex(
       (value, index) => index >= guildStartColumn && value.trim() === header,
     );
-    return parseZeny(payoutRow[statusColumn]);
+    return parseAvailablePayout(payoutRow[statusColumn]);
   });
 
   return {
@@ -97,20 +106,22 @@ export const getClaimablePayoutBalance = async (
  * @param lookup Guild and member whose Combined balance should be checked.
  * @param expected Verified worksheet Share Ready total, allowing one zeny of rounding.
  * @param attempts Remaining balance reads, defaulting to eight.
+ * @param interval Delay between reads; migrated native worksheets use a shorter interval.
  * @returns Recalculated balance, or null when reads fail or remain stale after eight attempts.
  */
 export const getVerifiedClaimablePayout = async (
   lookup: PayoutLookup,
   expected: number,
   attempts = TIP_BALANCE_READ_ATTEMPTS,
+  interval = TIP_BALANCE_READ_INTERVAL_MS,
 ): Promise<number | null> => {
   const amount = await getClaimablePayoutBalance(lookup).catch(() => null);
   if (amount != null && Math.abs(amount - expected) <= 1) return amount;
   if (attempts <= 1) return null;
   await new Promise((resolve) =>
-    setTimeout(resolve, TIP_BALANCE_READ_INTERVAL_MS),
+    setTimeout(resolve, interval),
   );
-  return getVerifiedClaimablePayout(lookup, expected, attempts - 1);
+  return getVerifiedClaimablePayout(lookup, expected, attempts - 1, interval);
 };
 
 /**
@@ -145,10 +156,11 @@ export const getPayoutSummary = async (
     payoutColumn === -1
       ? []
       : playerRows
+          .filter((row) => Boolean(row[0]?.trim()))
           .map((row) => ({
             displayName: row[0]?.trim(),
             discordTag: row[0]?.trim(),
-            amount: parseZeny(row[payoutColumn]),
+            amount: parseAvailablePayout(row[payoutColumn]),
           }))
           .filter(
             (

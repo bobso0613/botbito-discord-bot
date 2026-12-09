@@ -6,6 +6,7 @@ import type {
   PayoutSortDirection,
   PayoutSummary,
 } from "../types/payout.js";
+import { PayoutFinalizationAmountsNotReadyError } from "../utils/payout-sheet-export.js";
 
 const getPayoutSummary = jest.fn(
   async (
@@ -88,5 +89,42 @@ describe("payout summary command", () => {
     expect(interaction.editReply).toHaveBeenCalledWith({
       embeds: [{ kind: "summary" }],
     });
+  });
+
+  it.each([false, true])(
+    "reports unavailable totals without changing private=%s",
+    async (privately) => {
+      getPayoutSummary.mockRejectedValueOnce(
+        new PayoutFinalizationAmountsNotReadyError("#REF! @everyone"),
+      );
+      const interaction = createInteraction();
+      interaction.options.getBoolean.mockReturnValue(privately);
+
+      await payoutSummaryCommand.execute(interaction as never);
+
+      expect(interaction.deferReply).toHaveBeenCalledWith(
+        privately ? { flags: MessageFlags.Ephemeral } : {},
+      );
+      expect(interaction.editReply).toHaveBeenCalledTimes(1);
+      expect(interaction.editReply).toHaveBeenCalledWith({
+        content: "Payout totals are unavailable right now. Please try again shortly.",
+        allowedMentions: { parse: [] },
+      });
+      expect(getDisplayNameByDiscordTag).not.toHaveBeenCalled();
+      expect(buildPayoutSummaryEmbed).not.toHaveBeenCalled();
+      expect(interaction.reply).not.toHaveBeenCalled();
+    },
+  );
+
+  it("propagates unrelated failures to the command error handler", async () => {
+    const error = new Error("Sheets request failed");
+    getPayoutSummary.mockRejectedValueOnce(error);
+    const interaction = createInteraction();
+
+    await expect(
+      payoutSummaryCommand.execute(interaction as never),
+    ).rejects.toBe(error);
+
+    expect(interaction.editReply).not.toHaveBeenCalled();
   });
 });

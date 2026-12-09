@@ -61,6 +61,12 @@ import {
 } from "./google-sheets.service.js";
 import * as historyService from "./signup-export.service.js";
 import type { PayoutDetails } from "../types/payout.js";
+import {
+  assertNativePayoutSummaries,
+  hasNativePayoutSummaries,
+  NATIVE_PAYOUT_READ_INTERVAL_MS,
+  withNativePayoutSummaries,
+} from "../utils/payout-native-summaries.js";
 
 const spreadsheetQueues = new Map<string, Promise<void>>();
 interface UncertainWrite {
@@ -185,6 +191,7 @@ export const queuePayoutSheetOperation = <Result>(
  * @param before Evaluated balances recorded before the release.
  * @param released Exact amount released before display truncation.
  * @param attempts Maximum remaining balance reads.
+ * @param interval Delay between verification reads in milliseconds.
  * @returns Confirmed payout details for the member.
  * @throws When reads fail or the balances do not converge within the retry limit.
  */
@@ -194,10 +201,18 @@ const readReleasedPayout = async (
   before: { ready: number; distributed: number },
   released: number,
   attempts = READY_AMOUNT_READ_ATTEMPTS,
+  interval = READY_AMOUNT_READ_INTERVAL_MS,
 ): Promise<PayoutDetails> => {
   const { getPayoutDetails } = await import("./payout.service.js");
-  const after = await getPayoutDetails({ guildId, discordTag });
+  let after: PayoutDetails | undefined;
+  try {
+    after = await getPayoutDetails({ guildId, discordTag });
+  } catch (error) {
+    if (!(error instanceof PayoutFinalizationAmountsNotReadyError) || attempts <= 1)
+      throw error;
+  }
   if (
+    after &&
     Math.abs(after.shareReady - (before.ready - released)) <= 1 &&
     Math.abs(after.distributed - (before.distributed + released)) <= 1
   )
@@ -205,7 +220,7 @@ const readReleasedPayout = async (
   if (attempts <= 1)
     throw new Error("Updated payout balances did not recalculate as expected.");
   await new Promise((resolve) =>
-    setTimeout(resolve, READY_AMOUNT_READ_INTERVAL_MS),
+    setTimeout(resolve, interval),
   );
   return readReleasedPayout(
     guildId,
@@ -213,6 +228,7 @@ const readReleasedPayout = async (
     before,
     released,
     attempts - 1,
+    interval,
   );
 };
 
@@ -222,6 +238,7 @@ const readReleasedPayout = async (
  * @param updates Planned cell updates to verify.
  * @param remainingUnclaimed Expected evaluated Unclaimed balance.
  * @param attempts Maximum remaining verification reads.
+ * @param interval Delay between verification reads in milliseconds.
  * @returns Fresh worksheet snapshot whose planned cells and evaluated remainder were verified.
  * @throws When the sheet cannot be read, cells mismatch, or recalculation remains unconfirmed.
  */
@@ -230,6 +247,7 @@ const verifyReleaseChanges = async (
   updates: Parameters<typeof assertPayoutReleaseChanges>[2],
   remainingUnclaimed: number,
   attempts = READY_AMOUNT_READ_ATTEMPTS,
+  interval = READY_AMOUNT_READ_INTERVAL_MS,
 ): Promise<sheets_v4.Schema$Spreadsheet> => {
   const spreadsheet = await readPayoutSpreadsheet(worksheet, true);
   try {
@@ -239,6 +257,7 @@ const verifyReleaseChanges = async (
       updates,
       remainingUnclaimed,
     );
+    assertNativePayoutSummaries(spreadsheet, worksheet);
     return spreadsheet;
   } catch (error) {
     if (
@@ -247,13 +266,14 @@ const verifyReleaseChanges = async (
     )
       throw error;
     await new Promise((resolve) =>
-      setTimeout(resolve, READY_AMOUNT_READ_INTERVAL_MS),
+      setTimeout(resolve, interval),
     );
     return verifyReleaseChanges(
       worksheet,
       updates,
       remainingUnclaimed,
       attempts - 1,
+      interval,
     );
   }
 };
@@ -471,6 +491,31 @@ const cleanupReleaseDeletionMarker = async (marker: string): Promise<void> => {
   }
 };
 
+const throwPayoutReleaseFailure = (
+  error: unknown,
+  state: {
+    releaseWritten: boolean;
+    key: string;
+    worksheet: string;
+    temporaryColumn: number | undefined;
+  },
+): never => {
+  const detail = error instanceof Error ? error.message : String(error);
+  if (!state.releaseWritten && isDefinitiveReleaseFailure(error)) {
+    throw new Error(
+      `Google Sheets rejected the release; no changes were made. ${detail}`,
+    );
+  }
+  logger.error("Payout share release failed after a Sheets write:", error);
+  uncertainRemovals.add(state.key);
+  const columnNotice = state.temporaryColumn == null
+    ? ""
+    : " and temporary column " + payoutColumnLabel(state.temporaryColumn);
+  throw new Error(
+    `The release may have changed the sheet. Do not retry; inspect ${state.worksheet}${columnNotice}, resolve the outcome, and restart the bot. ${detail}`,
+  );
+};
+
 /**
  * Releases a member's ready shares and verifies their updated payout under the spreadsheet queue.
  * @param guildId Guild whose configured worksheet contains the shares.
@@ -510,46 +555,47 @@ export const releasePayoutShares = async (
       guildId,
       discordTag,
     );
+    const native = hasNativePayoutSummaries(spreadsheet, worksheet);
+    const interval = native ? NATIVE_PAYOUT_READ_INTERVAL_MS : READY_AMOUNT_READ_INTERVAL_MS;
+    const updates = withNativePayoutSummaries(spreadsheet, plan.updates);
     let temporaryColumn = false;
     let releaseWritten = false;
     const marker = randomUUID();
     try {
-      await writeReleaseBatch(plan.updates);
+      await writeReleaseBatch(updates);
       releaseWritten = true;
-      temporaryColumn = true;
-      await insertReleaseTemporaryColumn(worksheet, plan.insert, marker);
-      await deleteReleaseTemporaryColumn(worksheet, plan.remove, marker);
-      temporaryColumn = false;
+      if (!native) {
+        temporaryColumn = true;
+        await insertReleaseTemporaryColumn(worksheet, plan.insert, marker);
+        await deleteReleaseTemporaryColumn(worksheet, plan.remove, marker);
+        temporaryColumn = false;
+      }
       await verifyReleaseChanges(
         worksheet,
         plan.updates,
         plan.remainingUnclaimed,
+        READY_AMOUNT_READ_ATTEMPTS,
+        interval,
       );
       const details = await readReleasedPayout(
         guildId,
         discordTag,
         before,
         plan.released,
+        READY_AMOUNT_READ_ATTEMPTS,
+        interval,
       );
-      await cleanupReleaseDeletionMarker(marker);
+      if (!native) await cleanupReleaseDeletionMarker(marker);
       return { details, released: plan.released };
     } catch (error) {
-      if (!releaseWritten && isDefinitiveReleaseFailure(error)) {
-        const detail = error instanceof Error ? error.message : String(error);
-        throw new Error(
-          `Google Sheets rejected the release; no changes were made. ${detail}`,
-        );
-      }
-      logger.error("Payout share release failed after a Sheets write:", error);
-      uncertainRemovals.add(key);
-      const detail = error instanceof Error ? error.message : String(error);
-      const columnNotice = temporaryColumn
-        ? " and temporary column " +
-          payoutColumnLabel(plan.insert.insertDimension!.range!.startIndex!)
-        : "";
-      throw new Error(
-        `The release may have changed the sheet. Do not retry; inspect ${worksheet}${columnNotice}, resolve the outcome, and restart the bot. ${detail}`,
-      );
+      return throwPayoutReleaseFailure(error, {
+        releaseWritten,
+        key,
+        worksheet,
+        temporaryColumn: temporaryColumn
+          ? plan.insert.insertDimension!.range!.startIndex!
+          : undefined,
+      });
     }
   });
 
@@ -568,13 +614,19 @@ const readVerifiedTipClaimable = async (
   discordTag: string,
 ): Promise<number | null> => {
   try {
+    assertNativePayoutSummaries(spreadsheet, worksheet);
     const expected = readPayoutWorksheetClaimable(
       spreadsheet,
       worksheet,
       discordTag,
     );
     const { getVerifiedClaimablePayout } = await import("./payout.service.js");
-    return await getVerifiedClaimablePayout({ guildId, discordTag }, expected);
+    return hasNativePayoutSummaries(spreadsheet, worksheet)
+      ? await getVerifiedClaimablePayout(
+          { guildId, discordTag }, expected, READY_AMOUNT_READ_ATTEMPTS,
+          NATIVE_PAYOUT_READ_INTERVAL_MS,
+        )
+      : await getVerifiedClaimablePayout({ guildId, discordTag }, expected);
   } catch (error) {
     logger.warn("Could not verify tip claimable balance:", error);
     return null;
@@ -662,50 +714,60 @@ export const transferPayoutTip = async (
     const worksheet = DISCORD_SETTINGS.payoutWorksheets?.[guildId];
     if (!worksheet)
       throw new Error("No payout worksheet is configured for this server.");
+    const spreadsheet = await readPayoutSpreadsheet(worksheet);
     const plan = planPayoutTip(
-      await readPayoutSpreadsheet(worksheet),
+      spreadsheet,
       worksheet,
       fromTag,
       toTag,
       amount,
       recipient,
     );
+    const native = hasNativePayoutSummaries(spreadsheet, worksheet);
+    const interval = native ? NATIVE_PAYOUT_READ_INTERVAL_MS : READY_AMOUNT_READ_INTERVAL_MS;
+    const updates = withNativePayoutSummaries(spreadsheet, [
+      ...plan.rowUpdates,
+      ...plan.sender.updates,
+      ...plan.recipientUpdates,
+      {
+        createDeveloperMetadata: {
+          developerMetadata: {
+            metadataKey: TIP_METADATA_KEY,
+            metadataValue: tipId,
+            visibility: "DOCUMENT",
+            location: { spreadsheet: true },
+          },
+        },
+      },
+    ]);
     await persist("pending");
     let written = false;
     try {
-      await writeReleaseBatch([
-        ...plan.rowUpdates,
-        ...plan.sender.updates,
-        ...plan.recipientUpdates,
-        {
-          createDeveloperMetadata: {
-            developerMetadata: {
-              metadataKey: TIP_METADATA_KEY,
-              metadataValue: tipId,
-              visibility: "DOCUMENT",
-              location: { spreadsheet: true },
-            },
-          },
-        },
-      ]);
+      await writeReleaseBatch(updates);
       written = true;
       const marker = randomUUID();
-      await insertReleaseTemporaryColumn(worksheet, plan.sender.insert, marker);
-      await deleteReleaseTemporaryColumn(worksheet, plan.sender.remove, marker);
+      if (!native) {
+        await insertReleaseTemporaryColumn(worksheet, plan.sender.insert, marker);
+        await deleteReleaseTemporaryColumn(worksheet, plan.sender.remove, marker);
+      }
       await verifyReleaseChanges(
         worksheet,
         plan.sender.updates,
         plan.sender.remainingUnclaimed,
+        READY_AMOUNT_READ_ATTEMPTS,
+        interval,
       );
       const verified = await verifyReleaseChanges(
         worksheet,
         plan.recipientUpdates,
         plan.recipientUnclaimed,
+        READY_AMOUNT_READ_ATTEMPTS,
+        interval,
       );
       if (recipient && plan.rowUpdates.length)
         assertPayoutTipRecipientRows(verified, worksheet, recipient);
       await persist("confirmed");
-      await cleanupReleaseDeletionMarker(marker);
+      if (!native) await cleanupReleaseDeletionMarker(marker);
       await cleanupTipMetadata(tipId);
       const [fromUser, toUser] = await Promise.all([
         readVerifiedTipClaimable(verified, worksheet, guildId, fromTag),
@@ -1057,6 +1119,7 @@ export const readReadyFinalizationPayout = async (
 > => {
   const spreadsheet = await readPayoutSpreadsheet(worksheet, true);
   try {
+    assertNativePayoutSummaries(spreadsheet, worksheet);
     const shareAmounts = readPayoutFinalizationShareAmounts(
       spreadsheet,
       worksheet,
@@ -1079,7 +1142,11 @@ export const readReadyFinalizationPayout = async (
       throw error;
     }
     await new Promise((resolve) =>
-      setTimeout(resolve, READY_AMOUNT_READ_INTERVAL_MS),
+      setTimeout(
+        resolve,
+        hasNativePayoutSummaries(spreadsheet, worksheet)
+          ? NATIVE_PAYOUT_READ_INTERVAL_MS : READY_AMOUNT_READ_INTERVAL_MS,
+      ),
     );
     return readReadyFinalizationPayout(
       worksheet,
@@ -1126,6 +1193,29 @@ const readFinalizationSpreadsheet = async (
   return spreadsheet;
 };
 
+const writeLegacyPayoutFinalization = async (
+  worksheet: string,
+  identifier: string,
+  requests: sheets_v4.Schema$Request[],
+  writeBatch: (batch: sheets_v4.Schema$Request[]) => Promise<void>,
+  setTemporaryColumn: (column: string | undefined) => void,
+): Promise<void> => {
+  const formatting = requests.filter((request) => request.updateCells);
+  const insertions = requests.filter((request) => request.insertDimension);
+  const deletions = requests.filter((request) => request.deleteDimension);
+  await writeBatch(formatting);
+  const temporaryColumnIndex = insertions[0]?.insertDimension?.range?.startIndex;
+  if (temporaryColumnIndex != null)
+    setTemporaryColumn(payoutColumnLabel(temporaryColumnIndex));
+  await writeBatch(insertions);
+  if (insertions.length) {
+    const insertedSpreadsheet = await readPayoutSpreadsheet(worksheet, true);
+    getPayoutFinalizationColumnName(insertedSpreadsheet, worksheet, identifier);
+  }
+  await writeBatch(deletions);
+  setTemporaryColumn(undefined);
+};
+
 /** Reconciles prior writes, finalizes one exact column, and reads back confirmed Ready balances.
  * @param worksheet Configured guild worksheet containing the run.
  * @param guildId Guild used to locate the Combined Share Ready balance.
@@ -1170,15 +1260,6 @@ export const finalizePayoutExport = async (
       status === "ready"
         ? readPayoutCombinedShareReadyAmounts(spreadsheet, guildId, members)
         : undefined;
-    const formattingRequests = requests.filter(
-      (request) => request.updateCells,
-    );
-    const insertionRequests = requests.filter(
-      (request) => request.insertDimension,
-    );
-    const deletionRequests = requests.filter(
-      (request) => request.deleteDimension,
-    );
     const writeFinalizationBatch = async (
       batch: typeof requests,
     ): Promise<void> => {
@@ -1197,22 +1278,17 @@ export const finalizePayoutExport = async (
         throw error;
       }
     };
-    await writeFinalizationBatch(formattingRequests);
-    const temporaryColumnIndex =
-      insertionRequests[0]?.insertDimension?.range?.startIndex;
-    if (temporaryColumnIndex != null) {
-      possibleTemporaryColumn = payoutColumnLabel(temporaryColumnIndex);
-    }
-    await writeFinalizationBatch(insertionRequests);
-    if (insertionRequests.length) {
-      const insertedSpreadsheet = await readPayoutSpreadsheet(worksheet, true);
-      getPayoutFinalizationColumnName(
-        insertedSpreadsheet,
+    if (hasNativePayoutSummaries(spreadsheet, worksheet)) {
+      await writeFinalizationBatch(requests);
+    } else {
+      await writeLegacyPayoutFinalization(
         worksheet,
         snapshot.identifier,
+        requests,
+        writeFinalizationBatch,
+        (column) => { possibleTemporaryColumn = column; },
       );
     }
-    await writeFinalizationBatch(deletionRequests);
     possibleTemporaryColumn = undefined;
     if (status === "cancelled") {
       const updatedSpreadsheet = await readPayoutSpreadsheet(worksheet, true);
