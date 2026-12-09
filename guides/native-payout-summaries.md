@@ -58,9 +58,11 @@ a button above **Pending** to refresh totals without using the bot:
 6. Enter exactly `refreshPayoutSummaries`, without parentheses or quotes.
 7. Click the button and authorize the script if prompted.
 
-The button runs the same action as **Payout totals > Refresh totals**, refreshing
-native summaries across configured, migrated allowlisted worksheets, not just
-the current tab. It regenerates summary references from current status colors;
+The button runs the same action as **Payout totals > Refresh totals**: it
+refreshes every allowlisted worksheet, not just the current tab, and fails
+without writing anything if any allowlisted worksheet is not migrated yet.
+All refresh plans are built before the batch write. It regenerates summary
+references from current status colors;
 it does not repair participant formulas or rewrite share amounts. Failures show
 a spreadsheet notification when possible and are recorded in the Apps Script
 execution log.
