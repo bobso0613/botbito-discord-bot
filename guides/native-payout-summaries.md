@@ -43,6 +43,33 @@ native formula dependencies recalculate those values. Use **Refresh totals**
 after a manual recolor, when a trigger did not run, or after a detected
 structural change.
 
+## Add a manual Refresh totals button
+
+After installing/configuring the bound script and migrating the worksheet, add
+a button above **Pending** to refresh totals without using the bot:
+
+1. Open the spreadsheet in a **desktop browser**.
+2. Select **Insert > Drawing > New**.
+3. Add a rounded rectangle labelled **Refresh totals**, then select **Save and
+   close**.
+4. Drag and resize the drawing above **Pending**. It floats over cells; do not
+   replace the header or insert columns.
+5. Select the drawing, open its three-dot menu, and choose **Assign script**.
+6. Enter exactly `refreshPayoutSummaries`, without parentheses or quotes.
+7. Click the button and authorize the script if prompted.
+
+The button runs the same action as **Payout totals > Refresh totals**, refreshing
+native summaries across configured, migrated allowlisted worksheets, not just
+the current tab. It regenerates summary references from current status colors;
+it does not repair participant formulas or rewrite share amounts. Failures show
+a spreadsheet notification when possible and are recorded in the Apps Script
+execution log.
+
+Users need spreadsheet editing access and may need to authorize the script
+individually. Drawing buttons do not execute scripts in the Sheets mobile app.
+Do not click the button while the bot is running financial commands or someone
+is editing payout data.
+
 ## Audit and migrate
 
 1. Confirm the allowlist and test workbook layout. Keep the existing custom
