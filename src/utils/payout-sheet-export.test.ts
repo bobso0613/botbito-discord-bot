@@ -937,6 +937,39 @@ describe("payout tip planning", () => {
         .userEnteredValue,
     ).toEqual({ formulaValue: "=(200)+F11+100" });
   });
+  it("combines a negative fractional Unclaimed formula with ready runs for a tip", () => {
+    const spreadsheet = fixture();
+    const cells = spreadsheet.sheets![0]!.data![0]!.rowData![9]!.values!;
+    cells[5] = ready(43_931_536);
+    cells[6] = buildPendingShareCell(6, 1);
+    cells[7] = {
+      ...ready(-0.333),
+      userEnteredValue: { formulaValue: "=1/3-2/3" },
+    };
+    const plan = planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 1_000);
+    expect(plan.sender.updates.map((update) => update.updateCells!.start!.columnIndex))
+      .toEqual([5, 7]);
+    expect(plan.sender.updates[0]!.updateCells!.rows![0]!.values![0]!
+      .userEnteredFormat!.backgroundColor).toEqual(NO_SHARE_COLOR);
+    expect(plan.sender.updates[1]!.updateCells!.rows![0]!.values![0]!
+      .userEnteredValue).toEqual({ formulaValue: "=((1/3-2/3)+F10)-1000" });
+    expect(plan.sender.remainingUnclaimed).toBeCloseTo(43_930_535.667);
+  });
+  it("combines insufficient positive Unclaimed with ready runs, including negative adjustments", () => {
+    const spreadsheet = fixture();
+    const cells = spreadsheet.sheets![0]!.data![0]!.rowData![9]!.values!;
+    cells[5] = ready(400);
+    cells[6] = ready(-100);
+    cells[7] = ready(1_500);
+    const plan = planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 1_600);
+    expect(plan.sender.remainingUnclaimed).toBe(200);
+    expect(plan.sender.updates[2]!.updateCells!.rows![0]!.values![0]!
+      .userEnteredValue).toEqual({ formulaValue: "=(1500+F10+G10)-1600" });
+    const exhausted = planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 1_800);
+    expect(exhausted.sender.remainingUnclaimed).toBe(0);
+    expect(exhausted.sender.updates[2]!.updateCells!.rows![0]!.values![0]!
+      .userEnteredValue).toBeUndefined();
+  });
   it("consolidates negative recipient adjustments even when the net credit is zero", () => {
     const spreadsheet = fixture();
     const cells = spreadsheet.sheets![0]!.data![0]!.rowData![10]!.values!;
@@ -980,11 +1013,10 @@ describe("payout tip planning", () => {
     ).toThrow(
       "Insufficient claimable shares: your requested tip exceeds your balance of `1,800 z`.",
     );
-    expect(() =>
-      planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 1_600),
-    ).toThrow(
-      "Unclaimed is insufficient to cover the requested amount. Current Unclaimed balance: `1,500 z`.",
-    );
+    expect(
+      planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 1_600).sender
+        .remainingUnclaimed,
+    ).toBe(200);
     expect(
       planPayoutTip(spreadsheet, "FSN 2026", "alice", "bob", 1_500).sender
         .remainingUnclaimed,
