@@ -2787,6 +2787,7 @@ const planUnclaimedRelease = (
  * @param row Zero-based participant row index used in validation errors.
  * @param unclaimed Evaluated Unclaimed balance before release.
  * @param amount Whole zeny to release, or all ready and Unclaimed shares.
+ * @param includeReadyWhenNeeded Whether an insufficient Unclaimed balance can be combined with ready runs.
  * @returns Run columns to recolor, their total, and the expected Unclaimed remainder.
  * @throws When the amount, balance, or selected run cells are invalid.
  */
@@ -2796,6 +2797,7 @@ const selectReleaseAmounts = (
   row: number,
   unclaimed: number,
   amount: number | "all",
+  includeReadyWhenNeeded: boolean,
 ): { readyColumns: number[]; readyTotal: number; remaining: number } => {
   if (amount === "all") {
     const runs = releaseReadyRuns(cells, boundary, row);
@@ -2806,19 +2808,22 @@ const selectReleaseAmounts = (
   }
   if (unclaimed !== 0) {
     if (
-      Math.sign(amount) !== Math.sign(unclaimed) ||
-      Math.abs(amount) > Math.abs(unclaimed)
+      Math.sign(amount) === Math.sign(unclaimed) &&
+      Math.abs(amount) <= Math.abs(unclaimed)
     ) {
+      return { readyColumns: [], readyTotal: 0, remaining: unclaimed - amount };
+    }
+    if (!includeReadyWhenNeeded) {
       throw new Error(
         `Unclaimed is insufficient to cover the requested amount. Current Unclaimed balance: ${formatZeny(unclaimed)}.`,
       );
     }
-    return { readyColumns: [], readyTotal: 0, remaining: unclaimed - amount };
   }
   const runs = releaseReadyRuns(cells, boundary, row);
+  const available = runs.total + unclaimed;
   if (
-    Math.sign(amount) !== Math.sign(runs.total) ||
-    Math.abs(amount) > Math.abs(runs.total)
+    Math.sign(amount) !== Math.sign(available) ||
+    Math.abs(amount) > Math.abs(available)
   ) {
     throw new Error(
       "Ready run shares are insufficient to cover the requested amount.",
@@ -2827,8 +2832,31 @@ const selectReleaseAmounts = (
   return {
     readyColumns: runs.columns,
     readyTotal: runs.total,
-    remaining: runs.total - amount,
+    remaining: available - amount,
   };
+};
+
+const buildConsolidatedReleaseFormula = (
+  cell: sheets_v4.Schema$CellData | undefined,
+  unclaimed: number,
+  readyColumns: number[],
+  row: number,
+  amount: number | "all",
+  remaining: number,
+): string | undefined => {
+  if (amount === "all" || readyColumns.length === 0 || remaining === 0)
+    return undefined;
+  const previousFormula = cell?.userEnteredValue?.formulaValue;
+  const references = [
+    ...(unclaimed === 0
+      ? []
+      : [previousFormula ? `(${previousFormula.slice(1)})` : String(unclaimed)]),
+    ...readyColumns.map(
+      (column) => payoutColumnLabel(column) + String(row + 1),
+    ),
+  ].join("+");
+  const operand = amount < 0 ? "(" + amount + ")" : String(amount);
+  return `=(${references})-${operand}`;
 };
 
 /**
@@ -2837,15 +2865,16 @@ const selectReleaseAmounts = (
  * @param worksheet Configured guild worksheet name.
  * @param discordTag Member's Discord tag, with or without a leading @.
  * @param amount Whole zeny to release, or all ready run and Unclaimed shares.
- * Numeric releases use nonzero Unclaimed first; when it is zero, ready runs fund the release.
+ * @param includeReadyWhenNeeded Whether insufficient Unclaimed can be combined with ready runs.
  * @returns Cell updates, separate recalculation column requests, and exact release balances.
  * @throws When identities, colors, evaluated balances, or the requested amount are unsafe.
  */
-export const planPayoutShareRelease = (
+const planPayoutShareReleaseInternal = (
   spreadsheet: sheets_v4.Schema$Spreadsheet,
   worksheet: string,
   discordTag: string,
   amount: number | "all",
+  includeReadyWhenNeeded: boolean,
 ): {
   updates: Request[];
   insert: Request;
@@ -2888,6 +2917,7 @@ export const planPayoutShareRelease = (
     row,
     unclaimed,
     amount,
+    includeReadyWhenNeeded,
   );
   const updates = readyColumns.map((column) =>
     cellUpdate(
@@ -2900,14 +2930,9 @@ export const planPayoutShareRelease = (
       PAYOUT_BACKGROUND_FIELDS,
     ),
   );
-  let consolidatedFormula: string | undefined;
-  if (amount !== "all" && unclaimed === 0 && remaining !== 0) {
-    const references = readyColumns
-      .map((column) => payoutColumnLabel(column) + String(row + 1))
-      .join("+");
-    const operand = amount < 0 ? "(" + amount + ")" : String(amount);
-    consolidatedFormula = `=(${references})-${operand}`;
-  }
+  const consolidatedFormula = buildConsolidatedReleaseFormula(
+    unclaimedCell, unclaimed, readyColumns, row, amount, remaining,
+  );
   const unclaimedUpdate = planUnclaimedRelease(
     sheetId,
     row,
@@ -2930,6 +2955,25 @@ export const planPayoutShareRelease = (
     remainingUnclaimed: remaining,
   };
 };
+
+/**
+ * Plans a release using nonzero Unclaimed first, or ready runs when Unclaimed is zero.
+ * @param spreadsheet Current payout worksheet grid.
+ * @param worksheet Configured guild worksheet name.
+ * @param discordTag Member's Discord tag.
+ * @param amount Whole zeny to release, or all ready and Unclaimed shares.
+ * @returns Cell updates, recalculation requests, and release balances.
+ * @throws When the release cannot be safely planned.
+ */
+export const planPayoutShareRelease = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  worksheet: string,
+  discordTag: string,
+  amount: number | "all",
+): ReturnType<typeof planPayoutShareReleaseInternal> =>
+  planPayoutShareReleaseInternal(
+    spreadsheet, worksheet, discordTag, amount, false,
+  );
 
 const planTipRecipientRows = (
   spreadsheet: sheets_v4.Schema$Spreadsheet,
@@ -3034,11 +3078,12 @@ export const planPayoutTip = (
     throw new Error(
       `Insufficient claimable shares: your requested tip exceeds your balance of ${formatZeny(claimable)}.`,
     );
-  const sender = planPayoutShareRelease(
+  const sender = planPayoutShareReleaseInternal(
     spreadsheet,
     worksheet,
     fromTag,
     amount,
+    true,
   );
   const sheet = spreadsheet.sheets!.find(
     (candidate) => candidate.properties?.title === worksheet,

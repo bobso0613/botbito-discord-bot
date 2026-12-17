@@ -352,6 +352,27 @@ describe("payout Sheets synchronization", () => {
       { guildId: "499171225046876170", discordTag: "alice" }, 99_900, 8, 250,
     );
   });
+  it("confirms a native tip funded by ready shares and negative Unclaimed", async () => {
+    const before = tipGrid();
+    before.sheets![0]!.data![0]!.rowData![9]!.values![7] = {
+      userEnteredValue: { formulaValue: "=-1/3" },
+      effectiveValue: { numberValue: -1 / 3 },
+      userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+    };
+    const after = tipAfterGrid();
+    after.sheets![0]!.data![0]!.rowData![9]!.values![7] = {
+      userEnteredValue: { formulaValue: "=((-1/3)+G10)-100" },
+      effectiveValue: { numberValue: 100_000 - 1 / 3 - 100 },
+      userEnteredFormat: { backgroundColor: READY_SHARE_COLOR },
+    };
+    readPayoutSpreadsheet.mockResolvedValueOnce(nativeGrid(before)).mockResolvedValue(nativeGrid(after));
+    const persist = jest.fn<(status: string) => Promise<void>>().mockResolvedValue();
+    await expect(transferPayoutTip("499171225046876170", "alice", "bob", 100, "fractional-tip", persist))
+      .resolves.toMatchObject({ fromUser: 100_000 - 1 / 3 - 100, toUser: 100 });
+    expect(persist.mock.calls.map(([status]) => status)).toEqual(["pending", "confirmed"]);
+    expect(JSON.stringify(writePayoutSpreadsheet.mock.calls[0]![0]))
+      .toContain("=((-1/3)+G10)-100");
+  });
   it("finalizes native Ready shares and summaries in a single batch", async () => {
     const before = nativeGrid(grid(true));
     const after = structuredClone(before);
