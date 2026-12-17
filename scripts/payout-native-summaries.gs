@@ -209,10 +209,14 @@ function migratePayoutSummaries() {
 }
 
 function refreshPayoutSummaries() {
+  return refreshPayoutSummarySheets_(PAYOUT_SUMMARY_TAB_ALLOWLIST);
+}
+
+function refreshPayoutSummarySheets_(names) {
   return withPayoutSummaryLock_(function () {
     try {
       var spreadsheet = getPayoutSpreadsheet_();
-      var plans = PAYOUT_SUMMARY_TAB_ALLOWLIST.map(function (name) {
+      var plans = names.map(function (name) {
         var sheet = getAllowlistedSheet_(spreadsheet, name);
         var layout = readPayoutLayout_(sheet);
         if (!layout.metadata) {
@@ -282,11 +286,11 @@ function refreshPayoutSummariesOnEdit(event) {
   if (
     event.source.getId() !== spreadsheet.getId() ||
     PAYOUT_SUMMARY_TAB_ALLOWLIST.indexOf(sheet.getName()) === -1 ||
-    range.getColumn() > 3 ||
-    range.getLastColumn() < 3 ||
+    (range.getColumn() > 3 ||
+      (range.getColumn() > 1 && range.getLastColumn() < 3)) ||
     range.getLastRow() < PAYOUT_SUMMARY_FIRST_DATA_ROW
   ) return;
-  return refreshPayoutSummaries();
+  return refreshPayoutSummarySheets_([sheet.getName()]);
 }
 
 function refreshPayoutSummariesOnChange(event) {
@@ -393,10 +397,34 @@ function validateRollbackSnapshot_(snapshot, spreadsheet) {
       throw new Error("Backup does not match the current managed summary configuration.");
     }
     validateSourceAnchor_(layout, savedSheet.sourceStart);
+    var savedHasFund = savedSheet.participants.some(function (participant) {
+      return participant.tag === "Revolving Fund";
+    });
+    var previousFund = !savedHasFund && current.participants.filter(function (participant) {
+      return participant.tag === "Revolving Fund";
+    })[0];
+    if (previousFund) {
+      PAYOUT_SUMMARY_STATUS.forEach(function (status) {
+        var formula = cellFormula_(layout, previousFund.row, current.summaryColumns[status.header]);
+        var legacy;
+        try {
+          legacy = parseLegacyFormula_(formula, status, previousFund.row);
+        } catch (error) {
+          throw new Error("Restore the Revolving Fund legacy formulas before restoring a backup that did not include it.");
+        }
+        if (legacy.startColumn !== savedSheet.sourceStart ||
+            legacy.endColumn !== savedSheet.sourceEnd ||
+            (status.deduction && legacy.deductionColumn !== savedSheet.unclaimedColumn)) {
+          throw new Error("Revolving Fund legacy formulas do not match the backup source bounds.");
+        }
+      });
+    }
     if (
       current.unclaimedColumn !== savedSheet.unclaimedColumn ||
       JSON.stringify(current.participants.map(function (participant) {
         return { row: participant.row + 1, tag: participant.tag };
+      }).filter(function (participant) {
+        return !previousFund || participant.row !== previousFund.row + 1;
       })) !== JSON.stringify(savedSheet.participants)
     ) {
       throw new Error("Backup worksheet headers or participant identities have changed.");
@@ -451,42 +479,78 @@ function validateRollbackSnapshot_(snapshot, spreadsheet) {
   }
 }
 
-function readPayoutLayout_(sheet) {
-  var lastRow = sheet.getLastRow();
-  var lastColumn = sheet.getLastColumn();
-  if (lastRow < PAYOUT_SUMMARY_HEADER_ROW || lastColumn <= PAYOUT_SUMMARY_START_COLUMNS[0]) {
-    throw new Error('Worksheet "' + sheet.getName() + '" is too small to be a payout sheet.');
-  }
-  var range = sheet.getRange(1, 1, lastRow, lastColumn);
-  var values = range.getValues();
-  var formulas = range.getFormulas();
+function readPayoutGridSheets_(spreadsheetId, sheet, startRow, endRow, startColumn, endColumn) {
   var a1Range =
-    quoteSheetName_(sheet.getName()) +
-    "!A1:" +
-    columnName_(lastColumn - 1) +
-    lastRow;
-  var api = Sheets.Spreadsheets.get(getPayoutSpreadsheet_().getId(), {
-    ranges: [a1Range],
-    includeGridData: true,
-    fields:
-      "sheets(properties(sheetId,title),developerMetadata(metadataId,metadataKey,metadataValue,visibility,location),conditionalFormats(ranges),data(startRow,startColumn,columnMetadata(developerMetadata(metadataId,metadataKey,metadataValue,visibility,location)),rowData(values(userEnteredValue,effectiveValue,effectiveFormat,userEnteredFormat))))",
-  });
+    quoteSheetName_(sheet.getName()) + "!" +
+    columnName_(startColumn) + (startRow + 1) + ":" +
+    columnName_(endColumn - 1) + endRow;
+  var api;
+  try {
+    api = Sheets.Spreadsheets.get(spreadsheetId, {
+      ranges: [a1Range],
+      includeGridData: true,
+      fields:
+        "sheets(properties(sheetId,title),developerMetadata(metadataId,metadataKey,metadataValue,visibility,location),conditionalFormats(ranges),data(startRow,startColumn,columnMetadata(developerMetadata(metadataId,metadataKey,metadataValue,visibility,location)),rowData(values(userEnteredValue,effectiveValue,effectiveFormat(backgroundColor,backgroundColorStyle),userEnteredFormat(backgroundColor,backgroundColorStyle)))))",
+    });
+  } catch (error) {
+    var status = error && typeof error.getResponseCode === "function"
+      ? error.getResponseCode()
+      : null;
+    if (status !== 413 && !/Response Code:\s*413\b/i.test(String(error))) throw error;
+    if (endRow - startRow > 1) {
+      var middleRow = startRow + Math.floor((endRow - startRow) / 2);
+      return readPayoutGridSheets_(spreadsheetId, sheet, startRow, middleRow, startColumn, endColumn)
+        .concat(readPayoutGridSheets_(spreadsheetId, sheet, middleRow, endRow, startColumn, endColumn));
+    }
+    if (endColumn - startColumn > 1) {
+      var middleColumn = startColumn + Math.floor((endColumn - startColumn) / 2);
+      return readPayoutGridSheets_(spreadsheetId, sheet, startRow, endRow, startColumn, middleColumn)
+        .concat(readPayoutGridSheets_(spreadsheetId, sheet, startRow, endRow, middleColumn, endColumn));
+    }
+    throw error;
+  }
   var apiSheet = (api.sheets || []).filter(function (candidate) {
     return candidate.properties && candidate.properties.sheetId === sheet.getSheetId();
   })[0];
   if (!apiSheet) {
     throw new Error('Advanced Sheets API did not return worksheet "' + sheet.getName() + '".');
   }
-  var metadataEntries = (apiSheet.developerMetadata || []).filter(function (entry) {
-    return (
-      entry.metadataKey === PAYOUT_SUMMARY_METADATA_KEY &&
-      entry.location &&
-      entry.location.sheetId === sheet.getSheetId()
-    );
-  });
-  if (metadataEntries.length > 1) {
-    throw new Error('Worksheet "' + sheet.getName() + '" has duplicate native-summary metadata.');
+  return [apiSheet];
+}
+
+function readPayoutLayout_(sheet) {
+  var lastRow = sheet.getLastRow();
+  var lastColumn = sheet.getLastColumn();
+  if (lastRow < PAYOUT_SUMMARY_HEADER_ROW || lastColumn <= PAYOUT_SUMMARY_START_COLUMNS[0]) {
+    throw new Error('Worksheet "' + sheet.getName() + '" is too small to be a payout sheet.');
   }
+  var values = [];
+  var formulas = [];
+  values[PAYOUT_SUMMARY_UNCLAIMED_ROW - 1] =
+    sheet.getRange(PAYOUT_SUMMARY_UNCLAIMED_ROW, 1, 1, lastColumn).getValues()[0];
+  values[PAYOUT_SUMMARY_HEADER_ROW - 1] =
+    sheet.getRange(PAYOUT_SUMMARY_HEADER_ROW, 1, 1, lastColumn).getValues()[0];
+  if (lastRow >= PAYOUT_SUMMARY_FIRST_DATA_ROW) {
+    var tagRange = sheet.getRange(
+      PAYOUT_SUMMARY_FIRST_DATA_ROW, 1, lastRow - PAYOUT_SUMMARY_FIRST_DATA_ROW + 1, 3,
+    );
+    var tags = tagRange.getValues();
+    var tagFormulas = tagRange.getFormulas();
+    tags.forEach(function (tag, index) {
+      var row = index + PAYOUT_SUMMARY_FIRST_DATA_ROW - 1;
+      values[row] = [];
+      formulas[row] = [];
+      values[row][0] = tag[0];
+      values[row][2] = tag[2];
+      formulas[row][0] = tagFormulas[index][0];
+      formulas[row][2] = tagFormulas[index][2];
+    });
+  }
+  var metadataEntries = [];
+  var apiGrid = [];
+  var conditionalFormats = [];
+  var seenMetadata = {};
+  var seenConditionalFormats = {};
   var anchorEntries = [];
   var seenAnchorIds = {};
   function collectAnchor(entry) {
@@ -495,12 +559,88 @@ function readPayoutLayout_(sheet) {
     if (entry.metadataId != null) seenAnchorIds[entry.metadataId] = true;
     anchorEntries.push(entry);
   }
-  (apiSheet.developerMetadata || []).forEach(collectAnchor);
-  (apiSheet.data || []).forEach(function (grid) {
-    (grid.columnMetadata || []).forEach(function (column) {
-      (column.developerMetadata || []).forEach(collectAnchor);
+  function isParticipantRow(row) {
+    var tag = (values[row] || [])[2];
+    return (tag !== "" && tag !== null && tag !== undefined) ||
+      Boolean((formulas[row] || [])[2]) ||
+      String((values[row] || [])[0] || "").trim() === "Revolving Fund";
+  }
+  function keepCell(cell) {
+    if (!cell) return false;
+    if (cell.userEnteredValue || hasThemeBackground_(cell.effectiveFormat) ||
+        hasThemeBackground_(cell.userEnteredFormat)) return true;
+    return [cell.effectiveFormat, cell.userEnteredFormat].some(function (format) {
+      var rgb = backgroundRgb_(format);
+      return rgb && PAYOUT_SUMMARY_STATUS.some(function (status) {
+        return rgbHex_(rgb) === status.color;
+      });
     });
-  });
+  }
+  function collectSheet(apiSheet) {
+    (apiSheet.developerMetadata || []).forEach(function (entry) {
+      collectAnchor(entry);
+      if (entry.metadataKey === PAYOUT_SUMMARY_METADATA_KEY &&
+          entry.location && entry.location.sheetId === sheet.getSheetId() &&
+          (entry.metadataId == null || !seenMetadata[entry.metadataId])) {
+        if (entry.metadataId != null) seenMetadata[entry.metadataId] = true;
+        metadataEntries.push(entry);
+      }
+    });
+    (apiSheet.data || []).forEach(function (grid) {
+      (grid.columnMetadata || []).forEach(function (column) {
+        (column.developerMetadata || []).forEach(collectAnchor);
+      });
+      var rowData = [];
+      (grid.rowData || []).forEach(function (row, offset) {
+        var index = (grid.startRow || 0) + offset;
+        if (!isParticipantRow(index) || index < PAYOUT_SUMMARY_FIRST_DATA_ROW - 1) return;
+        var cells = [];
+        (row.values || []).forEach(function (cell, column) {
+          if (keepCell(cell)) cells[column] = cell;
+        });
+        rowData[offset] = { values: cells };
+      });
+      apiGrid.push({
+        startRow: grid.startRow || 0,
+        startColumn: grid.startColumn || 0,
+        rowData: rowData,
+      });
+    });
+    (apiSheet.conditionalFormats || []).forEach(function (rule) {
+      var key = JSON.stringify(rule);
+      if (!seenConditionalFormats[key]) {
+        seenConditionalFormats[key] = true;
+        conditionalFormats.push(rule);
+      }
+    });
+  }
+  var spreadsheetId = getPayoutSpreadsheet_().getId();
+  readPayoutGridSheets_(spreadsheetId, sheet, 0, 1, 0, lastColumn).forEach(collectSheet);
+  for (var start = PAYOUT_SUMMARY_FIRST_DATA_ROW - 1; start < lastRow; start += 25) {
+    var end = Math.min(start + 25, lastRow);
+    var hasParticipant = false;
+    for (var row = start; row < end; row++) {
+      if (isParticipantRow(row)) {
+        hasParticipant = true;
+        break;
+      }
+    }
+    if (hasParticipant) {
+      var participantRange = sheet.getRange(start + 1, 1, end - start, lastColumn);
+      var participantValues = participantRange.getValues();
+      var participantFormulas = participantRange.getFormulas();
+      for (var index = start; index < end; index++) {
+        if (isParticipantRow(index)) {
+          values[index] = participantValues[index - start];
+          formulas[index] = participantFormulas[index - start];
+        }
+      }
+      readPayoutGridSheets_(spreadsheetId, sheet, start, end, 0, lastColumn).forEach(collectSheet);
+    }
+  }
+  if (metadataEntries.length > 1) {
+    throw new Error('Worksheet "' + sheet.getName() + '" has duplicate native-summary metadata.');
+  }
   var metadata = null;
   if (metadataEntries.length) {
     try {
@@ -517,8 +657,8 @@ function readPayoutLayout_(sheet) {
     lastColumn: lastColumn,
     values: values,
     formulas: formulas,
-    apiGrid: apiSheet.data || [],
-    conditionalFormats: apiSheet.conditionalFormats || [],
+    apiGrid: apiGrid,
+    conditionalFormats: conditionalFormats,
     metadata: metadata,
     metadataEntries: metadataEntries,
     anchorEntries: anchorEntries,
@@ -736,9 +876,20 @@ function validateCommonLayout_(layout) {
   }
   var participants = [];
   var seen = {};
+  var fundFound = false;
   for (var row = PAYOUT_SUMMARY_FIRST_DATA_ROW - 1; row < layout.lastRow; row++) {
+    var name = valueAt_(layout, row, 0);
     var tag = valueAt_(layout, row, 2);
     var tagFormula = formulaAt_(layout, row, 2);
+    if (String(name || "").trim() === "Revolving Fund") {
+      if (fundFound || formulaAt_(layout, row, 0) || tagFormula ||
+          (tag !== "" && tag !== null)) {
+        throw new Error('Worksheet "' + layout.title + '" must have one literal Revolving Fund name and a blank Discord cell.');
+      }
+      fundFound = true;
+      participants.push({ row: row, tag: "Revolving Fund" });
+      continue;
+    }
     if (tag === "" || tag === null) {
       if (tagFormula) {
         throw new Error(location_(layout, row, 2) + " must contain a literal Discord tag, not a formula.");

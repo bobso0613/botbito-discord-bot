@@ -37,8 +37,12 @@ that handler rather than keeping two functions with the same name.
 
 The change trigger handles format and structural events by refreshing every
 allowlisted worksheet; Apps Script change events do not reliably identify the
-edited range. The edit trigger refreshes on edits intersecting C10 onward on
-allowlisted tabs. Ordinary numeric edits elsewhere do not cause a refresh;
+edited range. This includes format or structural changes made on non-allowlisted
+tabs; the active tab is not a reliable substitute for the changed sheet.
+The cell-edit trigger refreshes only the edited allowlisted worksheet, on edits
+intersecting A10 or C10 onward. Cell edits on non-allowlisted tabs do not refresh
+any totals, and another allowlisted tab awaiting migration does not block a
+cell-edit refresh. Ordinary numeric edits elsewhere do not cause a refresh;
 native formula dependencies recalculate those values. Use **Refresh totals**
 after a manual recolor, when a trigger did not run, or after a detected
 structural change.
@@ -94,6 +98,38 @@ is editing payout data.
    same stable source cells before enabling any bot behavior that relies on the
    marker.
 
+The audit also includes the literal `Revolving Fund` name in column A with a
+blank Discord cell in column C. It backs up and migrates that row's three
+summary formulas without treating it as a Discord participant. Duplicate fund
+rows, a formula as the name, or a nonblank Discord cell are rejected.
+
+### Upgrade a previously skipped Revolving Fund
+
+For worksheets already migrated before fund support, pause bot writers and
+manual edits. Save the fund's three original formulas separately; older
+migration backups did not include them. Update the bound script and deploy the
+updated bot before resuming.
+
+For each skipped fund row, temporarily replace Pending and Share Ready with
+`=0`, and Distributed with `=0-<Unclaimed cell>` (for example `=0-AG10`).
+Then run **Refresh totals**. It regenerates the three formulas from that row's
+status colors. Refresh processes all allowlisted tabs, so prepare every skipped
+fund row first. Verify each total against the colored source cells and check
+Combined before resuming writers. If refresh fails, restore the saved original
+formulas and keep writers paused until the problem is resolved. The temporary
+formulas are not valid balances and must not be used for payouts.
+
+An older rollback backup that excluded the fund requires its saved legacy
+formulas to be restored manually first. The rollback then validates those
+formulas and restores the remaining rows.
+
+The audit checks identities through the worksheet's last used row and headers
+through its last used column, even outside the visible participant area. It
+reads participant cells in bounded blocks, retains only data needed for
+validation, and splits oversized Sheets API responses into smaller reads. A
+single cell or worksheet metadata that remains too large still causes an error;
+no migration writes are made by the audit.
+
 Supported worksheets have one `Unclaimed` heading in row 5 after column F; a literal `Discord`
 heading in C9; unique `Pending`, `Share Ready`, and `Distributed` headings in
 row 9 beyond the source block; and literal Discord tags in C10 onward. Source
@@ -125,7 +161,7 @@ than guessing after a manual structural change. E9 or F9 need not have a
 heading. The bot may re-anchor its own coordinated structural updates.
 
 Refresh validates both markers, identities, headers, source values and existing
-native formula family, then changes only summary formulas whose generated
+native formula family, including the Revolving Fund, then changes only summary formulas whose generated
 references differ. A tagged row whose three summary cells are all genuinely
 blank receives new formulas; a mixed or non-formula row is rejected. Without a
 participant-history marker, three manually cleared totals are indistinguishable

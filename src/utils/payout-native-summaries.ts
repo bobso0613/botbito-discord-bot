@@ -180,12 +180,23 @@ const summaryRequests = (
   const { boundary, end, columns } = layout(grid, config);
   const requests: sheets_v4.Schema$Request[] = [];
   const identities = new Set<string>();
+  let fundFound = false;
   grid.forEach((cells, row) => {
-    if (row < 9 || !payoutCellText(cells[2]).trim()) return;
-    const tag = cells[2]?.userEnteredValue?.stringValue?.trim().replace(/^@/, "").toLowerCase();
-    if (!tag || identities.has(tag))
-      throw new Error(`Native payout identity at C${row + 1} must be a unique literal Discord tag.`);
-    identities.add(tag);
+    if (row < 9) return;
+    const fund = payoutCellText(cells[0]).trim() === "Revolving Fund";
+    if (fund) {
+      if (fundFound || cells[0]?.userEnteredValue?.stringValue?.trim() !== "Revolving Fund" ||
+          (cells[2]?.userEnteredValue && Object.keys(cells[2].userEnteredValue).length)) {
+        throw new Error("Revolving Fund must have a unique literal name and a blank Discord cell.");
+      }
+      fundFound = true;
+    } else {
+      if (!payoutCellText(cells[2]).trim()) return;
+      const tag = cells[2]?.userEnteredValue?.stringValue?.trim().replace(/^@/, "").toLowerCase();
+      if (!tag || identities.has(tag))
+        throw new Error(`Native payout identity at C${row + 1} must be a unique literal Discord tag.`);
+      identities.add(tag);
+    }
     const memberships = rowMemberships(
       sheet, cells, row, grid.length, config.startColumn, end, verify,
     );

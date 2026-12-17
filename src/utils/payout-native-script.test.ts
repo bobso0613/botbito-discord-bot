@@ -122,23 +122,31 @@ const makeWorkbook = () => {
     },
     Sheets: {
       Spreadsheets: {
-        get: jest.fn(() => ({
-          sheets: [
-            {
+        get: jest.fn((_id: string, options: { ranges: string[] }) => {
+          const match = /!([A-Z]+)(\d+):([A-Z]+)(\d+)$/.exec(options.ranges[0]!);
+          if (!match) throw new Error("Unexpected grid range");
+          const columnIndex = (label: string) =>
+            [...label].reduce((value, char) => value * 26 + char.charCodeAt(0) - 64, 0) - 1;
+          const startColumn = columnIndex(match[1]!);
+          const startRow = Number(match[2]) - 1;
+          const endColumn = columnIndex(match[3]!) + 1;
+          const endRow = Number(match[4]);
+          return {
+            sheets: [{
               properties: { title: "Guild A", sheetId: 41 },
               developerMetadata: metadata.filter((entry) => entry.location?.sheetId !== undefined),
               conditionalFormats: [...conditionalFormats],
               data: [
                 {
-                  startRow: 0,
-                  startColumn: 0,
-                  columnMetadata: Array.from({ length: rows[0]!.length }, (_, column) => ({
+                  startRow,
+                  startColumn,
+                  columnMetadata: Array.from({ length: endColumn - startColumn }, (_, offset) => ({
                     developerMetadata: metadata.filter(
-                      (entry) => entry.location?.dimensionRange?.startIndex === column,
+                      (entry) => entry.location?.dimensionRange?.startIndex === startColumn + offset,
                     ),
                   })),
-                  rowData: rows.map((cells) => ({
-                    values: cells.map((cell) => ({
+                  rowData: rows.slice(startRow, endRow).map((cells) => ({
+                    values: cells.slice(startColumn, endColumn).map((cell) => ({
                       userEnteredValue: cell.formula
                         ? { formulaValue: cell.formula }
                         : cell.value === ""
@@ -164,9 +172,9 @@ const makeWorkbook = () => {
                   })),
                 },
               ],
-            },
-          ],
-        })),
+            }],
+          };
+        }),
         batchUpdate: jest.fn(({ requests: batchRequests }: { requests: sheets_v4.Schema$Request[] }) => {
           requests.push(batchRequests);
           for (const request of batchRequests) {
@@ -299,6 +307,182 @@ const setNativeFormulas = (fixture: ReturnType<typeof makeWorkbook>) => {
 };
 
 describe("Apps Script native payout summary tooling", () => {
+  it("audits, migrates, refreshes and restores the untagged Revolving Fund", () => {
+    const fixture = makeWorkbook();
+    fixture.rows[9] = fixture.rows[10]!.map((cell) => ({
+      ...cell,
+      formula: cell.formula.replaceAll("11", "10"),
+    }));
+    fixture.rows[9]![0]!.value = "Revolving Fund";
+    fixture.rows[9]![2]!.value = "";
+    const original = fixture.rows[9]!.slice(10, 13).map((cell) => cell.formula);
+    const audit = fixture.context.auditPayoutSummaries_();
+    expect(audit.snapshot.sheets[0].formulas).toHaveLength(6);
+    fixture.context.recordPayoutSummaryAudit(audit.token);
+    fixture.context.migratePayoutSummaries();
+    expect(fixture.rows[9]!.slice(10, 13).map((cell) => cell.formula)).toEqual([
+      "=SUM(E10:F10)", "=0", "=SUM(H10)-J10",
+    ]);
+    fixture.rows[9]![4]!.color = "#ffd966";
+    fixture.context.refreshPayoutSummaries();
+    expect(fixture.rows[9]![11]!.formula).toBe("=SUM(E10)");
+    fixture.context.restorePayoutSummaryBackup(audit.snapshot);
+    expect(fixture.rows[9]!.slice(10, 13).map((cell) => cell.formula)).toEqual(original);
+  });
+
+  it("requires manual conversion of a previously skipped fund before refreshing", () => {
+    const fixture = makeWorkbook();
+    setNativeFormulas(fixture);
+    fixture.rows[9] = fixture.rows[10]!.map((cell) => ({
+      ...cell,
+      formula: cell.formula.replaceAll("11", "10"),
+    }));
+    fixture.rows[9]![0]!.value = "Revolving Fund";
+    fixture.rows[9]![2]!.value = "";
+    fixture.rows[9]![10]!.formula = '=sumByColor(ADDRESS(ROW($E10),COLUMN($E10))&":"&ADDRESS(ROW($I10),COLUMN($I10)), "#8e7cc3")';
+    expect(() => fixture.context.refreshPayoutSummaries()).toThrow("not a supported native summary formula");
+    fixture.rows[9]![10]!.formula = "=0";
+    fixture.rows[9]![11]!.formula = "=0";
+    fixture.rows[9]![12]!.formula = "=0-J10";
+    fixture.context.refreshPayoutSummaries();
+    expect(fixture.rows[9]!.slice(10, 13).map((cell) => cell.formula)).toEqual([
+      "=SUM(E10:F10)", "=0", "=SUM(H10)-J10",
+    ]);
+  });
+
+  it("only restores an older backup after the fund's excluded legacy formulas are restored", () => {
+    const fixture = makeWorkbook();
+    const audit = fixture.context.auditPayoutSummaries_();
+    fixture.context.recordPayoutSummaryAudit(audit.token);
+    fixture.context.migratePayoutSummaries();
+    fixture.rows[9] = fixture.rows[10]!.map((cell) => ({
+      ...cell,
+      formula: cell.formula.replaceAll("11", "10"),
+    }));
+    fixture.rows[9]![0]!.value = "Revolving Fund";
+    fixture.rows[9]![2]!.value = "";
+    expect(() => fixture.context.restorePayoutSummaryBackup(audit.snapshot)).toThrow(
+      "Restore the Revolving Fund legacy formulas",
+    );
+    fixture.rows[9]![10]!.formula = '=sumByColor(ADDRESS(ROW($E10),COLUMN($E10))&":"&ADDRESS(ROW($I10),COLUMN($I10)), "#8e7cc3")';
+    fixture.rows[9]![11]!.formula = '=sumByColor(ADDRESS(ROW($E10),COLUMN($E10))&":"&ADDRESS(ROW($I10),COLUMN($I10)), "#ffd966")';
+    fixture.rows[9]![12]!.formula = '=sumByColor(ADDRESS(ROW($E10),COLUMN($E10))&":"&ADDRESS(ROW($I10),COLUMN($I10)), "#00ff00")-J10';
+    expect(() => fixture.context.restorePayoutSummaryBackup(audit.snapshot)).not.toThrow();
+    expect(fixture.metadata).toHaveLength(0);
+  });
+
+  it("skips grid data for untagged blocks while scanning the full identity column", () => {
+    const fixture = makeWorkbook();
+    while (fixture.rows.length < 1008) {
+      fixture.rows.push(Array.from({ length: 13 }, () => ({ value: "", formula: "" })));
+    }
+    fixture.rows[1007]![12]!.value = "unrelated footer";
+
+    fixture.context.auditPayoutSummaries_();
+
+    expect(fixture.context.Sheets.Spreadsheets.get.mock.calls.map((call) => call[1].ranges[0]))
+      .toEqual(["'Guild A'!A1:M1", "'Guild A'!A10:M34"]);
+    fixture.rows[1007]![2]!.formula = '=""';
+    expect(() => fixture.context.auditPayoutSummaries_()).toThrow(
+      "must contain a literal Discord tag, not a formula",
+    );
+    expect(fixture.requests).toHaveLength(0);
+  });
+
+  it("audits participants in later blocks with their own cells and formulas", () => {
+    const fixture = makeWorkbook();
+    while (fixture.rows.length < 60) {
+      fixture.rows.push(Array.from({ length: 13 }, () => ({ value: "", formula: "" })));
+    }
+    fixture.rows[59] = fixture.rows[10]!.map((cell) => ({
+      ...cell,
+      value: cell.value === "@alice" ? "@bob" : cell.value,
+      formula: cell.formula.replaceAll("11", "60"),
+    }));
+
+    const audit = fixture.context.auditPayoutSummaries_();
+
+    expect(audit.report[0].participants).toBe(2);
+    expect(fixture.context.Sheets.Spreadsheets.get.mock.calls.map((call) => call[1].ranges[0]))
+      .toEqual(["'Guild A'!A1:M1", "'Guild A'!A10:M34", "'Guild A'!A60:M60"]);
+  });
+
+  it("splits oversized grid responses and retains metadata and values in later chunks", () => {
+    const fixture = makeWorkbook();
+    setNativeFormulas(fixture);
+    const get = fixture.context.Sheets.Spreadsheets.get;
+    const read = get.getMockImplementation()!;
+    get.mockImplementation((id, options) => {
+      if (options.ranges[0] === "'Guild A'!A10:M11") {
+        throw new Error("Response Code: 413. Message: response too large.");
+      }
+      return read(id, options);
+    });
+
+    fixture.context.refreshPayoutSummaries();
+
+    expect(get.mock.calls.map((call) => call[1].ranges[0])).toEqual([
+      "'Guild A'!A1:M1",
+      "'Guild A'!A10:M11",
+      "'Guild A'!A10:M10",
+      "'Guild A'!A11:M11",
+    ]);
+    expect(fixture.rows[10]![10]!.formula).toBe("=SUM(E11:F11)");
+    expect(fixture.requests).toHaveLength(1);
+  });
+
+  it("propagates other Sheets API errors without retrying", () => {
+    const fixture = makeWorkbook();
+    const get = fixture.context.Sheets.Spreadsheets.get;
+    get.mockImplementation(() => { throw new Error("Response Code: 403"); });
+
+    expect(() => fixture.context.auditPayoutSummaries_()).toThrow("Response Code: 403");
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(fixture.requests).toHaveLength(0);
+  });
+
+  it("checks source values in later chunks before writing", () => {
+    const fixture = makeWorkbook();
+    fixture.rows[10]![4]!.value = "10";
+    const get = fixture.context.Sheets.Spreadsheets.get;
+    const read = get.getMockImplementation()!;
+    get.mockImplementation((id, options) => {
+      if (options.ranges[0] === "'Guild A'!A10:M11") {
+        throw new Error("Response Code: 413");
+      }
+      return read(id, options);
+    });
+
+    expect(() => fixture.context.auditPayoutSummaries_()).toThrow(
+      "numeric text and other nonnumeric values are unsupported",
+    );
+    expect(fixture.requests).toHaveLength(0);
+  });
+
+  it("splits a single oversized row by column and stops if one cell is still too large", () => {
+    const fixture = makeWorkbook();
+    const get = fixture.context.Sheets.Spreadsheets.get;
+    const read = get.getMockImplementation()!;
+    get.mockImplementation((id, options) => {
+      if (options.ranges[0] === "'Guild A'!A1:B1") {
+        throw new Error("Response Code: 413");
+      }
+      return read(id, options);
+    });
+    const sheets = fixture.context.readPayoutGridSheets_("spreadsheet-test-id", fixture.sheet, 0, 1, 0, 2);
+    expect(sheets).toHaveLength(2);
+    expect(get.mock.calls.map((call) => call[1].ranges[0])).toEqual([
+      "'Guild A'!A1:B1",
+      "'Guild A'!A1:A1",
+      "'Guild A'!B1:B1",
+    ]);
+
+    get.mockImplementation(() => { throw new Error("Response Code: 413"); });
+    expect(() =>
+      fixture.context.readPayoutGridSheets_("spreadsheet-test-id", fixture.sheet, 0, 1, 0, 1),
+    ).toThrow("Response Code: 413");
+  });
+
   it("matches the bot's exported canonical formula for disjoint, empty, and green memberships", () => {
     const fixture = makeWorkbook();
     const scriptFormula = (
@@ -524,6 +708,42 @@ describe("Apps Script native payout summary tooling", () => {
     fixture.context.refreshPayoutSummariesOnEdit(makeEvent(5, "Guild A"));
     fixture.context.refreshPayoutSummariesOnEdit(makeEvent(3, "Other"));
     expect(fixture.context.Sheets.Spreadsheets.get).not.toHaveBeenCalled();
+    expect(fixture.requests).toHaveLength(0);
+  });
+
+  it("refreshes only the edited allowlisted worksheet, even when another tab is not migrated", () => {
+    const fixture = makeWorkbook();
+    setNativeFormulas(fixture);
+    fixture.context.PAYOUT_SUMMARY_TAB_ALLOWLIST = ["Guild A", "Not migrated"];
+
+    fixture.context.refreshPayoutSummariesOnEdit({
+      source: fixture.spreadsheet,
+      range: {
+        getSheet: () => fixture.sheet,
+        getColumn: () => 1,
+        getLastColumn: () => 1,
+        getLastRow: () => 11,
+      },
+    });
+
+    expect(fixture.rows[10]![10]!.formula).toBe("=SUM(E11:F11)");
+    expect(fixture.requests.flat().every((request) =>
+      request.updateCells?.range?.sheetId === 41,
+    )).toBe(true);
+    expect(fixture.context.Sheets.Spreadsheets.get.mock.calls.every((call) =>
+      call[1].ranges[0]?.startsWith("'Guild A'!"),
+    )).toBe(true);
+  });
+
+  it("keeps the workbook-wide change refresh and ignores duplicate EDIT change events", () => {
+    const fixture = makeWorkbook();
+    setNativeFormulas(fixture);
+    fixture.context.refreshPayoutSummariesOnChange({ changeType: "EDIT" });
+    expect(fixture.context.Sheets.Spreadsheets.get).not.toHaveBeenCalled();
+
+    fixture.context.PAYOUT_SUMMARY_TAB_ALLOWLIST = ["Guild A", "Not migrated"];
+    expect(() => fixture.context.refreshPayoutSummariesOnChange({ changeType: "FORMAT" }))
+      .toThrow('Configured payout worksheet "Not migrated" does not exist.');
     expect(fixture.requests).toHaveLength(0);
   });
 

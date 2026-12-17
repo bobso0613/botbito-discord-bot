@@ -66,6 +66,32 @@ const formulas = (requests: sheets_v4.Schema$Request[]) =>
   });
 
 describe("native payout summaries", () => {
+  it("validates and maintains a Revolving Fund row without a Discord identity", () => {
+    const spreadsheet = fixture();
+    const rows = spreadsheet.sheets![0]!.data![0]!.rowData!;
+    rows.push({ values: [
+      text("Revolving Fund"), {}, {}, {}, {},
+      { userEnteredValue: { numberValue: 25 }, effectiveValue: { numberValue: 25 }, userEnteredFormat: { backgroundColor: READY_SHARE_COLOR } },
+      {}, {}, {}, {}, formula("=0"), formula("=SUM(F11)"), formula("=0-H11"),
+    ] });
+    expect(() => assertNativePayoutSummaries(spreadsheet)).not.toThrow();
+    const requests = withNativePayoutSummaries(spreadsheet, [{
+      repeatCell: {
+        range: { sheetId: 1, startRowIndex: 10, endRowIndex: 11, startColumnIndex: 5, endColumnIndex: 6 },
+        cell: { userEnteredFormat: { backgroundColor: PENDING_SHARE_COLOR } },
+        fields: "userEnteredFormat",
+      },
+    }]);
+    expect(formulas(requests)).toEqual(expect.arrayContaining([
+      { row: 10, column: 10, value: "=SUM(F11)" },
+      { row: 10, column: 11, value: "=0" },
+    ]));
+    rows[10]!.values![11] = formula("=sumByColor(...)");
+    expect(() => assertNativePayoutSummaries(spreadsheet)).toThrow("stale");
+    rows[10]!.values![2] = text("@fund");
+    expect(() => assertNativePayoutSummaries(spreadsheet)).toThrow("blank Discord");
+  });
+
   it("compresses disjoint ranges and retains zero-minus-Unclaimed", () => {
     expect(nativePayoutFormula([4, 5, 6, 10], 10)).toBe("=SUM(E11:G11,K11)");
     expect(nativePayoutFormula([], 10, 127)).toBe("=0-DX11");
