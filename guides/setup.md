@@ -72,6 +72,10 @@ restrict access to the service account, and back them up only with the same
 security controls as the bot's other private data. Production must run the bot
 and web API as separate long-lived processes behind a reverse proxy.
 
+Upgrade note: the switch from SHA-256 to HKDF for deriving the web-session
+encryption key invalidates sessions saved by earlier versions. Every dashboard
+user must sign in again once after this version is deployed.
+
 Set `PEPEMONEYRAIN_EMOJI_ID` to the custom animated Discord emoji ID used beside the Claimable payout balance. Use the emoji ID available in the Discord server where the bot is running.
 
 When running `npm run dev` with `MODE=DEV`, automatic guild schedule announcements are disabled unless `ENABLE_GUILD_SCHEDULE_ANNOUNCEMENTS=true` is set in `.env`. This toggle does not affect non-DEV environments, where the listener is always registered.

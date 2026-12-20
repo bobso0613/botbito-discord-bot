@@ -86,8 +86,11 @@ const stringValue = (
 export const canActorManageGuild = (actor: BotOperationActor): boolean => {
   try {
     const bits = BigInt(actor.permissions);
-    return actor.owner || (bits & BigInt(PermissionFlagsBits.Administrator)) !== 0n ||
-      (bits & BigInt(PermissionFlagsBits.ManageGuild)) !== 0n;
+    return (
+      actor.owner ||
+      (bits & BigInt(PermissionFlagsBits.Administrator)) !== 0n ||
+      (bits & BigInt(PermissionFlagsBits.ManageGuild)) !== 0n
+    );
   } catch {
     return actor.owner;
   }
@@ -95,8 +98,12 @@ export const canActorManageGuild = (actor: BotOperationActor): boolean => {
 
 export const isActorAdministrator = (actor: BotOperationActor): boolean => {
   try {
-    return actor.owner ||
-      (BigInt(actor.permissions) & BigInt(PermissionFlagsBits.Administrator)) !== 0n;
+    return (
+      actor.owner ||
+      (BigInt(actor.permissions) &
+        BigInt(PermissionFlagsBits.Administrator)) !==
+        0n
+    );
   } catch {
     return actor.owner;
   }
@@ -137,10 +144,7 @@ interface WebInteraction {
   failed?: boolean;
 }
 
-type DiscordMessageOptions =
-  | string
-  | MessagePayload
-  | MessageCreateOptions;
+type DiscordMessageOptions = string | MessagePayload | MessageCreateOptions;
 
 const sendMessage = async (
   channel: TextBasedChannel,
@@ -176,7 +180,8 @@ const assertMemberCanWriteChannel = async (
   const channelAllowed = channelPermissionsFor(channel, member);
   let parentAllowed = true;
   if (channel.isThread()) {
-    const parent = channel.parent ??
+    const parent =
+      channel.parent ??
       (channel.parentId ? await guild.channels.fetch(channel.parentId) : null);
     parentAllowed = Boolean(
       parent?.isTextBased() &&
@@ -201,26 +206,32 @@ export const filterAccessibleSignupSheetChannels = async (
   const guild = await client.guilds.fetch(guildId);
   const member = await guild.members.fetch(userId);
   const ids = [...new Set(channelIds)];
-  const accessible = await Promise.all(ids.map(async (id) => {
-    try {
-      const channel = await guild.channels.fetch(id);
-      if (!channel?.isTextBased()) return null;
-      if (!channelPermissionsFor(channel as TextBasedChannel, member)) return null;
-      if (channel.isThread()) {
-        const parent = channel.parent ??
-          (channel.parentId ? await guild.channels.fetch(channel.parentId) : null);
-        if (
-          !parent?.isTextBased() ||
-          !channelPermissionsFor(parent as TextBasedChannel, member)
-        ) {
+  const accessible = await Promise.all(
+    ids.map(async (id) => {
+      try {
+        const channel = await guild.channels.fetch(id);
+        if (!channel?.isTextBased()) return null;
+        if (!channelPermissionsFor(channel as TextBasedChannel, member))
           return null;
+        if (channel.isThread()) {
+          const parent =
+            channel.parent ??
+            (channel.parentId
+              ? await guild.channels.fetch(channel.parentId)
+              : null);
+          if (
+            !parent?.isTextBased() ||
+            !channelPermissionsFor(parent as TextBasedChannel, member)
+          ) {
+            return null;
+          }
         }
+        return id;
+      } catch {
+        return null;
       }
-      return id;
-    } catch {
-      return null;
-    }
-  }));
+    }),
+  );
   return accessible.filter((id): id is string => id !== null);
 };
 
@@ -254,11 +265,10 @@ const isEphemeralReply = (options: unknown): boolean =>
     typeof options === "object" &&
     "flags" in options &&
     ((options as { flags?: unknown }).flags === MessageFlags.Ephemeral ||
-      (
-        typeof (options as { flags?: unknown }).flags === "number" &&
+      (typeof (options as { flags?: unknown }).flags === "number" &&
         (BigInt((options as { flags: number }).flags) &
-          BigInt(MessageFlags.Ephemeral)) !== 0n
-      )),
+          BigInt(MessageFlags.Ephemeral)) !==
+          0n)),
   );
 
 const createWebInteraction = (
@@ -281,8 +291,7 @@ const createWebInteraction = (
       has: (permission) => {
         try {
           const bits = BigInt(actor.permissions);
-          return actor.owner ||
-            (bits & BigInt(permission)) !== 0n;
+          return actor.owner || (bits & BigInt(permission)) !== 0n;
         } catch {
           return actor.owner;
         }
@@ -343,7 +352,8 @@ const createWebInteraction = (
       return this.lastMessage;
     },
     async fetchReply() {
-      if (!this.lastMessage) throw new Error("The operation has no published message.");
+      if (!this.lastMessage)
+        throw new Error("The operation has no published message.");
       return this.lastMessage;
     },
     async deleteReply() {
@@ -356,7 +366,10 @@ const createWebInteraction = (
 export const getInteractionContext = async (
   client: Client,
   operation: BotOperationRequest,
-): Promise<{ interaction: ChatInputCommandInteraction; channel: TextBasedChannel }> => {
+): Promise<{
+  interaction: ChatInputCommandInteraction;
+  channel: TextBasedChannel;
+}> => {
   assertOperationGuildAllowed(operation);
   const guild = await client.guilds.fetch(operation.guildId);
   const channelId = operation.channelId ?? operation.threadId;
@@ -391,13 +404,11 @@ const publishUpdatedSheet = async (
   action: string,
   actorName: string,
 ): Promise<void> => {
-  const message = await publishToChannel(
-    interaction,
-    sheet,
-  );
-  if (!message) throw new ManualReviewError(
-    "The signup data was saved, but its updated Discord embed could not be confirmed.",
-  );
+  const message = await publishToChannel(interaction, sheet);
+  if (!message)
+    throw new ManualReviewError(
+      "The signup data was saved, but its updated Discord embed could not be confirmed.",
+    );
   await sendMessage(message.channel, {
     content: `**${escapeMarkdown(actorName)}** performed \`${action}\` from the web dashboard.`,
     allowedMentions: { parse: [] },
@@ -427,7 +438,9 @@ const executeOccupiedAdd = async (
     (current) => {
       assertExpectedRevision(current, operation.expectedUpdatedAt);
       for (const number of requested) {
-        const slot = current.slots.find((candidate) => candidate.number === number);
+        const slot = current.slots.find(
+          (candidate) => candidate.number === number,
+        );
         if (!slot) return `Slot ${number} does not exist.`;
         if (slot.signupUserId && slot.signupUserId !== target.id) {
           replacedEntries.push({
@@ -473,20 +486,75 @@ const executeOccupiedAdd = async (
 const parseWebOccupiedAdd = (
   rawInput: string,
 ): { numbers: number[]; mention: string } | null => {
-  const match = /^\d+(?:\s*,\s*\d+)*(?:\s+(.+))?$/.exec(rawInput.trim());
-  if (!match) return null;
-  const position = rawInput.trim().slice(
-    0,
-    match[1] ? rawInput.trim().length - match[1].length : undefined,
-  ).trim();
-  const numbers = position.split(",").map((part) => Number(part.trim()));
-  if (
-    !numbers.length ||
-    numbers.some((number) => !Number.isInteger(number) || number < 1)
-  ) {
+  const input = rawInput.trim();
+  let positionEnd = 0;
+  while (positionEnd < input.length && /[\d,\s]/.test(input[positionEnd]!)) {
+    positionEnd += 1;
+  }
+  const position = input.slice(0, positionEnd).trim();
+  const mention = input.slice(positionEnd).trim();
+  if (mention && !/\s/.test(input[positionEnd - 1] ?? "")) return null;
+  const parts = position.split(",").map((part) => part.trim());
+  if (!parts.length || parts.some((part) => !/^\d+$/.test(part))) return null;
+  const numbers = parts.map(Number);
+  if (numbers.some((number) => !Number.isInteger(number) || number < 1)) {
     return null;
   }
-  return { numbers: [...new Set(numbers)], mention: match[1]?.trim() ?? "" };
+  return { numbers: [...new Set(numbers)], mention };
+};
+
+const hasSlotOccupiedByAnotherUser = (
+  sheet: SignupSheet,
+  numbers: number[],
+  target: Pick<User, "id"> | null,
+): boolean =>
+  numbers.some((number) => {
+    const signupUserId = sheet.slots.find(
+      (slot) => slot.number === number,
+    )?.signupUserId;
+    return Boolean(signupUserId) && signupUserId !== target?.id;
+  });
+
+const executeWebAddAction = async (
+  operation: BotOperationRequest,
+  interaction: ChatInputCommandInteraction,
+  existing: SignupSheet,
+  payload: Record<string, unknown>,
+  addOptions: AddOptions,
+): Promise<Record<string, unknown> | null> => {
+  const input = stringValue(payload, "input", true)!;
+  const parsed = parseWebOccupiedAdd(input);
+  const requestedValid = parsed?.numbers.every((number) =>
+    existing.slots.some((slot) => slot.number === number),
+  );
+  if (parsed && requestedValid) {
+    const target = await resolveAddTarget(interaction, parsed.mention);
+    const occupied = hasSlotOccupiedByAnotherUser(
+      existing,
+      parsed.numbers,
+      target,
+    );
+    if (occupied && payload.replaceOccupied === true) {
+      if (target) {
+        return executeOccupiedAdd(
+          operation,
+          interaction,
+          parsed.numbers,
+          addOptions,
+          target,
+        );
+      }
+      await executeAdd(interaction, input, addOptions);
+      return null;
+    }
+    if (occupied) {
+      throw new OperationConflictError(
+        "An occupied slot needs explicit replacement confirmation.",
+      );
+    }
+  }
+  await executeAdd(interaction, input, addOptions);
+  return null;
 };
 
 const executeSimpleSignupAction = async (
@@ -495,7 +563,10 @@ const executeSimpleSignupAction = async (
 ): Promise<Record<string, unknown>> => {
   const action = operation.action!;
   const payload = asRecord(operation.payload ?? {});
-  const existing = await getSignupSheet(operation.guildId, operation.channelId!);
+  const existing = await getSignupSheet(
+    operation.guildId,
+    operation.channelId!,
+  );
   if (!existing) throw new Error("Signup sheet not found.");
   assertExpectedRevision(existing, operation.expectedUpdatedAt);
   const { interaction } = await getInteractionContext(client, operation);
@@ -505,43 +576,17 @@ const executeSimpleSignupAction = async (
     tbc: payload.tbc === true,
   };
   switch (action) {
-    case "add":
-      {
-        const input = stringValue(payload, "input", true)!;
-        const parsed = parseWebOccupiedAdd(input);
-        const requestedValid = parsed?.numbers.every((number) =>
-          existing.slots.some((slot) => slot.number === number),
-        );
-        if (parsed && requestedValid) {
-          const occupied = parsed.numbers.some((number) =>
-            existing.slots.find((slot) => slot.number === number)?.signupUserId,
-          );
-          if (occupied && payload.replaceOccupied === true) {
-            const target = await resolveAddTarget(
-              interaction,
-              parsed.mention,
-            );
-            if (!target) {
-              await executeAdd(interaction, input, addOptions);
-              break;
-            }
-            return executeOccupiedAdd(
-              operation,
-              interaction,
-              parsed.numbers,
-              addOptions,
-              target,
-            );
-          }
-          if (occupied) {
-            throw new OperationConflictError(
-              "An occupied slot needs explicit replacement confirmation.",
-            );
-          }
-        }
-      }
-      await executeAdd(interaction, stringValue(payload, "input", true)!, addOptions);
+    case "add": {
+      const result = await executeWebAddAction(
+        operation,
+        interaction,
+        existing,
+        payload,
+        addOptions,
+      );
+      if (result) return result;
       break;
+    }
     case "remove":
       await executeRemove(interaction, stringValue(payload, "position", false));
       break;
@@ -568,16 +613,24 @@ const executeSimpleSignupAction = async (
       );
       break;
     case "removecharnote":
-      await executeRemoveCharNote(interaction, stringValue(payload, "input", false));
+      await executeRemoveCharNote(
+        interaction,
+        stringValue(payload, "input", false),
+      );
       break;
     default:
-      return executeManagedSignupAction(client, operation, interaction, existing);
+      return executeManagedSignupAction(
+        client,
+        operation,
+        interaction,
+        existing,
+      );
   }
   if ((interaction as unknown as WebInteraction).failed) {
-    const errorMessage = (interaction as unknown as WebInteraction).privateContent;
+    const errorMessage = (interaction as unknown as WebInteraction)
+      .privateContent;
     throw new OperationConflictError(
-      errorMessage ||
-        "The Discord signup action rejected the request.",
+      errorMessage || "The Discord signup action rejected the request.",
     );
   }
   const updated = await getSignupSheet(operation.guildId, operation.channelId!);
@@ -647,10 +700,7 @@ const applyOrganizerChange = (
   });
 };
 
-const applyPartySizes = (
-  sheet: SignupSheet,
-  value: unknown,
-): string | null => {
+const applyPartySizes = (sheet: SignupSheet, value: unknown): string | null => {
   if (
     !Array.isArray(value) ||
     value.some((size) => !Number.isInteger(size) || (size as number) < 1)
@@ -676,10 +726,7 @@ const normalizeInstanceTypes = (
   value: unknown,
 ): SignupSheet["instanceType"] | undefined => {
   if (value === null || typeof value === "string") return value;
-  if (
-    Array.isArray(value) &&
-    value.every((item) => typeof item === "string")
-  ) {
+  if (Array.isArray(value) && value.every((item) => typeof item === "string")) {
     return value;
   }
   return undefined;
@@ -756,14 +803,13 @@ const executeManagedSignupAction = async (
   }
   let refreshSchedule = false;
   let notice = "";
-  const organizerMember = action === "swaporganizer"
-    ? await interaction.guild!.members.fetch(
-        stringValue(payload, "userId", true)!,
-      )
-    : null;
-  const applyMutation = (
-    sheet: SignupSheet,
-  ): string | null => {
+  const organizerMember =
+    action === "swaporganizer"
+      ? await interaction.guild!.members.fetch(
+          stringValue(payload, "userId", true)!,
+        )
+      : null;
+  const applyMutation = (sheet: SignupSheet): string | null => {
     assertExpectedRevision(sheet, operation.expectedUpdatedAt);
     if (action === "sdt") {
       const datetime = stringValue(payload, "datetime", true)!.trim();
@@ -786,11 +832,7 @@ const executeManagedSignupAction = async (
       return null;
     }
     if (action === "change") {
-      const error = applySignupSetupChange(
-        sheet,
-        payload,
-        operation.guildId,
-      );
+      const error = applySignupSetupChange(sheet, payload, operation.guildId);
       if (error) return error;
       refreshSchedule = true;
       notice = "changed the party setup";
@@ -804,9 +846,16 @@ const executeManagedSignupAction = async (
     applyMutation,
   );
   if (error || !sheet) throw new Error(error ?? "Signup sheet not found.");
-  await publishUpdatedSheet(interaction, sheet, action, operation.actor.displayName);
+  await publishUpdatedSheet(
+    interaction,
+    sheet,
+    action,
+    operation.actor.displayName,
+  );
   if (refreshSchedule) {
-    const synthetic = interaction as ChatInputCommandInteraction & { lastMessage?: Message };
+    const synthetic = interaction as ChatInputCommandInteraction & {
+      lastMessage?: Message;
+    };
     await refreshGuildScheduleAfterSignupSave(synthetic);
   }
   if (notice) {
@@ -818,9 +867,7 @@ const executeManagedSignupAction = async (
   return { sheet, updatedAt: sheetRevision(sheet) };
 };
 
-const buildSetupSheet = (
-  operation: BotOperationRequest,
-): SignupSheet => {
+const buildSetupSheet = (operation: BotOperationRequest): SignupSheet => {
   const payload = asRecord(operation.payload ?? {});
   const title = stringValue(payload, "title", true)!.trim();
   const datetime = stringValue(payload, "datetime", true)!.trim();
@@ -855,9 +902,7 @@ const buildSetupSheet = (
     reserves: [],
     notes: typeof payload.notes === "string" ? payload.notes : null,
     thumbnailUrl:
-      typeof payload.thumbnailUrl === "string"
-        ? payload.thumbnailUrl
-        : null,
+      typeof payload.thumbnailUrl === "string" ? payload.thumbnailUrl : null,
     color: typeof payload.color === "number" ? payload.color : null,
     instanceType: null,
     timestamp: schedule?.timestamp ?? null,
@@ -911,9 +956,11 @@ const applyPayoutChannelPatch = async (
     if (channelId !== null && typeof channelId !== "string") {
       throw new Error("payoutSheetChannelId must be a string or null.");
     }
-    if (channelId === null) throw new Error("Clearing the payout channel is not supported safely.");
+    if (channelId === null)
+      throw new Error("Clearing the payout channel is not supported safely.");
     const channel = await guild.channels.fetch(channelId);
-    if (channel?.type !== ChannelType.GuildForum) throw new Error("Select a forum channel.");
+    if (channel?.type !== ChannelType.GuildForum)
+      throw new Error("Select a forum channel.");
     prospective.payoutSheetChannelId = channelId;
   }
 };
@@ -953,8 +1000,9 @@ const applySchedulePatchValues = (
     prospectiveSource[field] = [...new Set(values as string[])];
   }
   if ("roleRestrictedChannels" in sourcePatch) {
-    prospectiveSource.roleRestrictedChannels =
-      validateRoleRestrictedChannels(sourcePatch.roleRestrictedChannels);
+    prospectiveSource.roleRestrictedChannels = validateRoleRestrictedChannels(
+      sourcePatch.roleRestrictedChannels,
+    );
   }
 };
 
@@ -1025,48 +1073,61 @@ const isValidInstanceType = (value: unknown): boolean => {
   );
 };
 
+const applyCooldownInstanceTypes = (
+  value: unknown,
+  prospective: GuildSettings,
+): void => {
+  if (
+    !Array.isArray(value) ||
+    value.some((item) => !isValidInstanceType(item))
+  ) {
+    throw new Error("cooldownInstanceTypes contains invalid instance data.");
+  }
+  const types = value as GuildSettings["cooldownInstanceTypes"];
+  if (new Set(types.map(({ name }) => name)).size !== types.length) {
+    throw new Error("Cooldown instance type names must be unique.");
+  }
+  prospective.cooldownInstanceTypes = types;
+};
+
+const applyMultiplierInstanceTypes = (
+  value: unknown,
+  prospective: GuildSettings,
+): void => {
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+    throw new Error("multiplierInstanceTypes must be a string array.");
+  }
+  const types = value as string[];
+  const configured = new Set(
+    prospective.cooldownInstanceTypes.map(({ name }) => name),
+  );
+  if (
+    new Set(types).size !== types.length ||
+    types.some((name) => !name.trim() || !configured.has(name))
+  ) {
+    throw new Error("Every multiplier type must be configured.");
+  }
+  prospective.multiplierInstanceTypes = types;
+};
+
 const applyInstanceSettingsPatch = (
   patch: Record<string, unknown>,
   prospective: GuildSettings,
 ): void => {
-  if ("cooldownInstanceTypes" in patch || "multiplierInstanceTypes" in patch) {
-    if ("cooldownInstanceTypes" in patch) {
-      if (
-        !Array.isArray(patch.cooldownInstanceTypes) ||
-        patch.cooldownInstanceTypes.some((value) => !isValidInstanceType(value))
-      ) {
-        throw new Error("cooldownInstanceTypes contains invalid instance data.");
-      }
-      prospective.cooldownInstanceTypes =
-        patch.cooldownInstanceTypes as GuildSettings["cooldownInstanceTypes"];
-      const names = prospective.cooldownInstanceTypes.map(({ name }) => name);
-      if (new Set(names).size !== names.length) {
-        throw new Error("Cooldown instance type names must be unique.");
-      }
-    }
-    if ("multiplierInstanceTypes" in patch) {
-      if (!Array.isArray(patch.multiplierInstanceTypes) ||
-          patch.multiplierInstanceTypes.some((value) => typeof value !== "string")) {
-        throw new Error("multiplierInstanceTypes must be a string array.");
-      }
-      const names = new Set(prospective.cooldownInstanceTypes.map(({ name }) => name));
-      if (
-        new Set(patch.multiplierInstanceTypes).size !==
-          patch.multiplierInstanceTypes.length ||
-        (patch.multiplierInstanceTypes as string[]).some((name) =>
-          !name.trim() || !names.has(name)
-        )
-      ) {
-        throw new Error("Every multiplier type must be configured.");
-      }
-      prospective.multiplierInstanceTypes =
-        patch.multiplierInstanceTypes as string[];
-    }
+  if ("cooldownInstanceTypes" in patch) {
+    applyCooldownInstanceTypes(patch.cooldownInstanceTypes, prospective);
+  }
+  if ("multiplierInstanceTypes" in patch) {
+    applyMultiplierInstanceTypes(patch.multiplierInstanceTypes, prospective);
   }
   const configuredNames = new Set(
     prospective.cooldownInstanceTypes.map(({ name }) => name),
   );
-  if (prospective.multiplierInstanceTypes.some((name) => !configuredNames.has(name))) {
+  if (
+    prospective.multiplierInstanceTypes.some(
+      (name) => !configuredNames.has(name),
+    )
+  ) {
     throw new Error("Every multiplier type must be configured.");
   }
 };
@@ -1112,7 +1173,7 @@ const publishNewScheduleChannels = async (
 ): Promise<void> => {
   if (
     JSON.stringify(prospective.guildScheduleSource) !==
-      JSON.stringify(current.guildScheduleSource)
+    JSON.stringify(current.guildScheduleSource)
   ) {
     const updatedSource = prospective.guildScheduleSource;
     const previousScheduleChannels = new Set(
@@ -1170,7 +1231,8 @@ export const executeGuildSettingsOperation = async (
   const previousScheduleChannels = new Set(
     current.guildScheduleSource.scheduleTextChannelIds,
   );
-  for (const channelId of prospective.guildScheduleSource.scheduleTextChannelIds) {
+  for (const channelId of prospective.guildScheduleSource
+    .scheduleTextChannelIds) {
     if (previousScheduleChannels.has(channelId)) continue;
     const channel = await guild.channels.fetch(channelId);
     if (!channel?.isTextBased()) {
@@ -1187,10 +1249,15 @@ export const executeGuildSettingsOperation = async (
   return { guildId: operation.guildId, updated: Object.keys(patch) };
 };
 
-export const validateBotOperationActor = (operation: BotOperationRequest): void => {
-  if (!operation.actor?.userId || !operation.actor.username ||
-      !operation.actor.displayName || typeof operation.actor.permissions !== "string") {
+export const validateBotOperationActor = (
+  operation: BotOperationRequest,
+): void => {
+  if (
+    !operation.actor?.userId ||
+    !operation.actor.username ||
+    !operation.actor.displayName ||
+    typeof operation.actor.permissions !== "string"
+  ) {
     throw new Error("A complete web actor is required.");
   }
 };
-

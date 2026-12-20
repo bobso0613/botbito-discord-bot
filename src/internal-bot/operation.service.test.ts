@@ -3,16 +3,64 @@ import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import type { SignupSheet } from "../types/signup-sheet.js";
 import type { BotOperationRequest } from "./types.js";
 
-const executeAdd = jest.fn();
-const resolveAddTarget = jest.fn();
-const getSignupSheet = jest.fn();
-const mutateSignupSheet = jest.fn();
-const createSignupSheet = jest.fn();
-const updateGuildSettings = jest.fn();
-const getGuildSettings = jest.fn();
-const publishToChannel = jest.fn();
-const publishGuildScheduleAnnouncement = jest.fn();
-const refreshGuildScheduleAfterSignupSave = jest.fn();
+const executeAdd =
+  jest.fn<typeof import("../services/signup-actions.service.js").executeAdd>();
+const executeCharNote =
+  jest.fn<
+    typeof import("../services/signup-actions.service.js").executeCharNote
+  >();
+const executeRemove =
+  jest.fn<
+    typeof import("../services/signup-actions.service.js").executeRemove
+  >();
+const executeRemoveCharNote =
+  jest.fn<
+    typeof import("../services/signup-actions.service.js").executeRemoveCharNote
+  >();
+const executeRemoveTbc =
+  jest.fn<
+    typeof import("../services/signup-actions.service.js").executeRemoveTbc
+  >();
+const executeSwap =
+  jest.fn<typeof import("../services/signup-actions.service.js").executeSwap>();
+const executeTbc =
+  jest.fn<typeof import("../services/signup-actions.service.js").executeTbc>();
+const resolveAddTarget =
+  jest.fn<
+    typeof import("../services/signup-actions.service.js").resolveAddTarget
+  >();
+const getSignupSheet =
+  jest.fn<
+    typeof import("../services/signup-sheet.service.js").getSignupSheet
+  >();
+const mutateSignupSheet =
+  jest.fn<
+    typeof import("../services/signup-sheet.service.js").mutateSignupSheet
+  >();
+const createSignupSheet =
+  jest.fn<
+    typeof import("../services/signup-sheet.service.js").createSignupSheet
+  >();
+const updateGuildSettings =
+  jest.fn<
+    typeof import("../services/guild-settings.service.js").updateGuildSettings
+  >();
+const getGuildSettings =
+  jest.fn<
+    typeof import("../services/guild-settings.service.js").getGuildSettings
+  >();
+const publishToChannel =
+  jest.fn<
+    typeof import("../services/signup-actions.service.js").publishToChannel
+  >();
+const publishGuildScheduleAnnouncement =
+  jest.fn<
+    typeof import("../services/guild-schedule-announcement.service.js").publishGuildScheduleAnnouncement
+  >();
+const refreshGuildScheduleAfterSignupSave =
+  jest.fn<
+    typeof import("../services/guild-schedule-announcement.service.js").refreshGuildScheduleAfterSignupSave
+  >();
 const settings = {
   payoutGuildIds: ["signup-guild"],
   payoutWorksheets: {},
@@ -33,12 +81,12 @@ jest.unstable_mockModule("../config/discord-settings.js", () => ({
 }));
 jest.unstable_mockModule("../services/signup-actions.service.js", () => ({
   executeAdd,
-  executeCharNote: jest.fn(),
-  executeRemove: jest.fn(),
-  executeRemoveCharNote: jest.fn(),
-  executeRemoveTbc: jest.fn(),
-  executeSwap: jest.fn(),
-  executeTbc: jest.fn(),
+  executeCharNote,
+  executeRemove,
+  executeRemoveCharNote,
+  executeRemoveTbc,
+  executeSwap,
+  executeTbc,
   publishToChannel,
   resolveAddTarget,
   sendActionNotices: jest.fn(),
@@ -137,19 +185,38 @@ const permissionSet = (visible = true) => ({
       ? permission.every((item) => requiredPermissions.includes(item))
       : requiredPermissions.includes(permission)),
 });
+
+interface TestChannel {
+  id: string;
+  type: number;
+  parentId: string | null;
+  parent: TestChannel | null;
+  send: jest.MockedFunction<
+    (options?: unknown) => Promise<{ id: string; channel: null }>
+  >;
+  isTextBased(): boolean;
+  isThread(): boolean;
+  permissionsFor: jest.MockedFunction<() => ReturnType<typeof permissionSet>>;
+}
+
 const makeChannel = (
   id: string,
   options: {
     visible?: boolean;
     thread?: boolean;
-    parent?: ReturnType<typeof makeChannel>;
+    parent?: TestChannel;
   } = {},
-) => {
-  const send = jest.fn(async () => ({ id: `${id}-message`, channel: null }));
-  const channel = {
+): TestChannel => {
+  const send = jest.fn<
+    (options?: unknown) => Promise<{ id: string; channel: null }>
+  >(async () => ({
+    id: `${id}-message`,
+    channel: null,
+  }));
+  const channel: TestChannel = {
     id,
     type: options.thread ? 11 : 0,
-    parentId: options.thread ? options.parent?.id ?? "parent" : null,
+    parentId: options.thread ? (options.parent?.id ?? "parent") : null,
     parent: options.parent ?? null,
     send,
     isTextBased: () => true,
@@ -159,7 +226,7 @@ const makeChannel = (
   return channel;
 };
 const makeClient = (
-  channels: ReturnType<typeof makeChannel>[],
+  channels: TestChannel[],
   options: { actorIsAdministrator?: boolean } = {},
 ) => {
   const channelById = new Map(channels.map((channel) => [channel.id, channel]));
@@ -198,7 +265,11 @@ const makeClient = (
     name: "Guild",
     ownerId: "owner",
     iconURL: () => null,
-    channels: { fetch: jest.fn(async (id: string) => channelById.get(id) ?? null) },
+    channels: {
+      fetch: jest.fn(async (id?: string) =>
+        id === undefined ? channelById : (channelById.get(id) ?? null),
+      ),
+    },
     members: {
       fetch: jest.fn(async (id: string) => {
         if (id in members) return members[id as keyof typeof members];
@@ -263,10 +334,12 @@ describe("operation service authorization and validation", () => {
     const hidden = makeChannel("channel-hidden", { visible: false });
     const { client } = makeClient([hidden]);
 
-    await expect(getInteractionContext(
-      client as never,
-      operation({ channelId: "channel-hidden" }),
-    )).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(
+      getInteractionContext(
+        client as never,
+        operation({ channelId: "channel-hidden" }),
+      ),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(hidden.send).not.toHaveBeenCalled();
   });
 
@@ -280,20 +353,58 @@ describe("operation service authorization and validation", () => {
       });
     });
 
-    await expect(executeSignupOperation(
-      client as never,
-      operation({ payload: { input: "nope" } }),
-    )).rejects.toThrow("These slot numbers do not exist: nope.");
+    await expect(
+      executeSignupOperation(
+        client as never,
+        operation({ payload: { input: "nope" } }),
+      ),
+    ).rejects.toThrow("These slot numbers do not exist: nope.");
+    expect(channel.send).not.toHaveBeenCalled();
+  });
+
+  it("routes every simple web signup action to its Discord handler", async () => {
+    const { client } = makeClient([makeChannel("channel-visible")]);
+    const cases = [
+      ["remove", { position: "1" }, executeRemove],
+      ["swap", { first: "1", second: "2" }, executeSwap],
+      ["tbc", { input: "1" }, executeTbc],
+      ["removetbc", { input: "1" }, executeRemoveTbc],
+      ["charnote", { note: "SN", position: "1" }, executeCharNote],
+      ["removecharnote", { input: "1" }, executeRemoveCharNote],
+    ] as const;
+
+    for (const [action, payload, handler] of cases) {
+      await executeSignupOperation(
+        client as never,
+        operation({ action, payload }),
+      );
+      expect(handler).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("turns replies made after deleteReply into private operation errors", async () => {
+    const channel = makeChannel("channel-visible");
+    const { client } = makeClient([channel]);
+    executeAdd.mockImplementationOnce(async (interaction) => {
+      await interaction.deleteReply();
+      await interaction.reply({ content: "Private action result." });
+    });
+
+    await expect(
+      executeSignupOperation(client as never, operation()),
+    ).rejects.toThrow("Private action result.");
     expect(channel.send).not.toHaveBeenCalled();
   });
 
   it("rejects stale signup sheet revisions", async () => {
     const { client } = makeClient([makeChannel("channel-visible")]);
 
-    await expect(executeSignupOperation(
-      client as never,
-      operation({ expectedUpdatedAt: "stale-revision" }),
-    )).rejects.toThrow("The signup sheet changed.");
+    await expect(
+      executeSignupOperation(
+        client as never,
+        operation({ expectedUpdatedAt: "stale-revision" }),
+      ),
+    ).rejects.toThrow("The signup sheet changed.");
     expect(executeAdd).not.toHaveBeenCalled();
   });
 
@@ -305,14 +416,62 @@ describe("operation service authorization and validation", () => {
     const channel = makeChannel("channel-visible");
     const { client } = makeClient([channel]);
 
-    await expect(executeSignupOperation(
-      client as never,
-      operation({ payload: { input: "1" } }),
-    )).rejects.toThrow(
+    await expect(
+      executeSignupOperation(
+        client as never,
+        operation({ payload: { input: "1" } }),
+      ),
+    ).rejects.toThrow(
       "An occupied slot needs explicit replacement confirmation.",
     );
     expect(executeAdd).not.toHaveBeenCalled();
     expect(mutateSignupSheet).not.toHaveBeenCalled();
+  });
+
+  it("does not treat the target user's own slot as occupied", async () => {
+    const occupied = structuredClone(sheet);
+    occupied.slots[0]!.signupUserId = "actor";
+    occupied.slots[0]!.signupDisplayName = "Actor";
+    getSignupSheet.mockResolvedValue(occupied);
+    resolveAddTarget.mockResolvedValue({
+      id: "actor",
+      displayName: "A*ctor",
+    });
+    const channel = makeChannel("channel-visible");
+    const { client } = makeClient([channel]);
+
+    await executeSignupOperation(
+      client as never,
+      operation({ payload: { input: "1" } }),
+    );
+
+    expect(executeAdd).toHaveBeenCalledWith(expect.anything(), "1", {
+      char: null,
+      tbc: false,
+    });
+  });
+
+  it("rejects a mixed add when another requested slot is occupied", async () => {
+    const occupied = structuredClone(sheet);
+    occupied.slots[0]!.signupUserId = "actor";
+    occupied.slots[0]!.signupDisplayName = "Actor";
+    occupied.slots[1]!.signupUserId = "existing";
+    occupied.slots[1]!.signupDisplayName = "Existing";
+    getSignupSheet.mockResolvedValue(occupied);
+    resolveAddTarget.mockResolvedValue({
+      id: "actor",
+      displayName: "A*ctor",
+    });
+    const { client } = makeClient([makeChannel("channel-visible")]);
+
+    await expect(
+      executeSignupOperation(
+        client as never,
+        operation({ payload: { input: "1,2" } }),
+      ),
+    ).rejects.toThrow(
+      "An occupied slot needs explicit replacement confirmation.",
+    );
   });
 
   it("replaces an occupied slot when replaceOccupied is confirmed", async () => {
@@ -328,7 +487,7 @@ describe("operation service authorization and validation", () => {
     publishToChannel.mockResolvedValue({
       id: "sheet-message",
       channel,
-    });
+    } as never);
     const { client } = makeClient([channel]);
     let saved: SignupSheet | undefined;
     mutateSignupSheet.mockImplementation(
@@ -361,19 +520,21 @@ describe("operation service authorization and validation", () => {
     const hidden = makeChannel("channel-hidden", { visible: false });
     const { client } = makeClient([hidden]);
 
-    await expect(executeSignupOperation(
-      client as never,
-      operation({
-        action: "setup",
-        channelId: "channel-hidden",
-        payload: {
-          title: "Run",
-          datetime: "TBD",
-          partySizes: [2],
-          serverTimezone: "GMT+8",
-        },
-      }),
-    )).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(
+      executeSignupOperation(
+        client as never,
+        operation({
+          action: "setup",
+          channelId: "channel-hidden",
+          payload: {
+            title: "Run",
+            datetime: "TBD",
+            partySizes: [2],
+            serverTimezone: "GMT+8",
+          },
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(createSignupSheet).not.toHaveBeenCalled();
   });
 
@@ -381,29 +542,31 @@ describe("operation service authorization and validation", () => {
     const { client } = makeClient([makeChannel("channel-visible")]);
     createSignupSheet.mockResolvedValue(false);
 
-    await expect(executeSignupOperation(
-      client as never,
-      operation({
-        action: "setup",
-        payload: {
-          title: "Run",
-          datetime: "TBD",
-          partySizes: [2],
-          serverTimezone: "GMT+8",
-        },
-      }),
-    )).rejects.toThrow(
-      "A signup sheet already exists. Use the change action.",
-    );
+    await expect(
+      executeSignupOperation(
+        client as never,
+        operation({
+          action: "setup",
+          payload: {
+            title: "Run",
+            datetime: "TBD",
+            partySizes: [2],
+            serverTimezone: "GMT+8",
+          },
+        }),
+      ),
+    ).rejects.toThrow("A signup sheet already exists. Use the change action.");
     expect(publishToChannel).not.toHaveBeenCalled();
   });
 
   it("rejects disabled guilds at the signup bot boundary", async () => {
     const { client } = makeClient([]);
-    await expect(executeSignupOperation(
-      client as never,
-      operation({ guildId: "other-guild" }),
-    )).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(
+      executeSignupOperation(
+        client as never,
+        operation({ guildId: "other-guild" }),
+      ),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(client.guilds.fetch).not.toHaveBeenCalled();
   });
 
@@ -411,14 +574,16 @@ describe("operation service authorization and validation", () => {
     const channel = makeChannel("channel-visible");
     const { client } = makeClient([channel]);
 
-    await expect(executeSignupOperation(
-      client as never,
-      operation({
-        actor: { ...actor, userId: "outsider", username: "outsider" },
-        action: "change",
-        payload: { title: "Changed" },
-      }),
-    )).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(
+      executeSignupOperation(
+        client as never,
+        operation({
+          actor: { ...actor, userId: "outsider", username: "outsider" },
+          action: "change",
+          payload: { title: "Changed" },
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(mutateSignupSheet).not.toHaveBeenCalled();
   });
 
@@ -436,18 +601,20 @@ describe("operation service authorization and validation", () => {
       guildIcons: {},
     });
 
-    await expect(executeGuildSettingsOperation(
-      client as never,
-      operation({
-        type: "guild-settings",
-        guildId: "settings-only-guild",
-        actor: {
-          ...actor,
-          permissions: PermissionFlagsBits.Administrator.toString(),
-        },
-        payload: {},
-      }),
-    )).resolves.toEqual({ guildId: "settings-only-guild", updated: [] });
+    await expect(
+      executeGuildSettingsOperation(
+        client as never,
+        operation({
+          type: "guild-settings",
+          guildId: "settings-only-guild",
+          actor: {
+            ...actor,
+            permissions: PermissionFlagsBits.Administrator.toString(),
+          },
+          payload: {},
+        }),
+      ),
+    ).resolves.toEqual({ guildId: "settings-only-guild", updated: [] });
     expect(updateGuildSettings).toHaveBeenCalledWith(
       "settings-only-guild",
       expect.any(Function),
@@ -468,23 +635,27 @@ describe("operation service authorization and validation", () => {
       guildIcons: {},
     });
 
-    await expect(executeGuildSettingsOperation(
-      client as never,
-      operation({
-        type: "guild-settings",
-        actor: { ...actor, userId: "owner", owner: true },
-        payload: {},
-      }),
-    )).resolves.toMatchObject({ guildId: "signup-guild" });
+    await expect(
+      executeGuildSettingsOperation(
+        client as never,
+        operation({
+          type: "guild-settings",
+          actor: { ...actor, userId: "owner", owner: true },
+          payload: {},
+        }),
+      ),
+    ).resolves.toMatchObject({ guildId: "signup-guild" });
   });
 
   it("rejects non-administrators from updating guild settings", async () => {
     const { client } = makeClient([], { actorIsAdministrator: false });
 
-    await expect(executeGuildSettingsOperation(
-      client as never,
-      operation({ type: "guild-settings", payload: {} }),
-    )).rejects.toMatchObject({
+    await expect(
+      executeGuildSettingsOperation(
+        client as never,
+        operation({ type: "guild-settings", payload: {} }),
+      ),
+    ).rejects.toMatchObject({
       message: "Administrator permission is required.",
       code: "FORBIDDEN",
     });
@@ -506,36 +677,41 @@ describe("operation service authorization and validation", () => {
       ],
       [],
     ],
-  ])("rejects %s in guild instance settings", async (_name, types, multipliers) => {
-    const { client } = makeClient([]);
-    getGuildSettings.mockResolvedValue({
-      guildScheduleSource: {
-        categoryIds: [],
-        scheduleTextChannelIds: [],
-        excludedChannelIds: [],
-        roleRestrictedChannels: {},
-      },
-      cooldownInstanceTypes: [],
-      multiplierInstanceTypes: [],
-      guildIcons: {},
-    });
+  ])(
+    "rejects %s in guild instance settings",
+    async (_name, types, multipliers) => {
+      const { client } = makeClient([]);
+      getGuildSettings.mockResolvedValue({
+        guildScheduleSource: {
+          categoryIds: [],
+          scheduleTextChannelIds: [],
+          excludedChannelIds: [],
+          roleRestrictedChannels: {},
+        },
+        cooldownInstanceTypes: [],
+        multiplierInstanceTypes: [],
+        guildIcons: {},
+      });
 
-    await expect(executeGuildSettingsOperation(
-      client as never,
-      operation({
-        type: "guild-settings",
-        actor: {
-          ...actor,
-          permissions: PermissionFlagsBits.Administrator.toString(),
-        },
-        payload: {
-          cooldownInstanceTypes: types,
-          multiplierInstanceTypes: multipliers,
-        },
-      }),
-    )).rejects.toThrow();
-    expect(updateGuildSettings).not.toHaveBeenCalled();
-  });
+      await expect(
+        executeGuildSettingsOperation(
+          client as never,
+          operation({
+            type: "guild-settings",
+            actor: {
+              ...actor,
+              permissions: PermissionFlagsBits.Administrator.toString(),
+            },
+            payload: {
+              cooldownInstanceTypes: types,
+              multiplierInstanceTypes: multipliers,
+            },
+          }),
+        ),
+      ).rejects.toThrow();
+      expect(updateGuildSettings).not.toHaveBeenCalled();
+    },
+  );
 
   it("rejects multiplier types that are not configured", async () => {
     const { client } = makeClient([]);
@@ -553,7 +729,37 @@ describe("operation service authorization and validation", () => {
       guildIcons: {},
     });
 
-    await expect(executeGuildSettingsOperation(
+    await expect(
+      executeGuildSettingsOperation(
+        client as never,
+        operation({
+          type: "guild-settings",
+          actor: {
+            ...actor,
+            permissions: PermissionFlagsBits.Administrator.toString(),
+          },
+          payload: { multiplierInstanceTypes: ["Missing"] },
+        }),
+      ),
+    ).rejects.toThrow("Every multiplier type must be configured.");
+  });
+
+  it("validates and publishes newly added schedule channels", async () => {
+    const channel = makeChannel("schedule-channel");
+    const { client, guild } = makeClient([channel]);
+    getGuildSettings.mockResolvedValue({
+      guildScheduleSource: {
+        categoryIds: [],
+        scheduleTextChannelIds: [],
+        excludedChannelIds: [],
+        roleRestrictedChannels: {},
+      },
+      cooldownInstanceTypes: [],
+      multiplierInstanceTypes: [],
+      guildIcons: {},
+    });
+
+    await executeGuildSettingsOperation(
       client as never,
       operation({
         type: "guild-settings",
@@ -561,9 +767,22 @@ describe("operation service authorization and validation", () => {
           ...actor,
           permissions: PermissionFlagsBits.Administrator.toString(),
         },
-        payload: { multiplierInstanceTypes: ["Missing"] },
+        payload: {
+          guildScheduleSource: { scheduleTextChannelIds: ["schedule-channel"] },
+        },
       }),
-    )).rejects.toThrow("Every multiplier type must be configured.");
+    );
+
+    expect(guild.channels.fetch).toHaveBeenCalledWith();
+    expect(guild.channels.fetch).toHaveBeenCalledWith("schedule-channel");
+    expect(publishGuildScheduleAnnouncement).toHaveBeenCalledWith(
+      guild as never,
+      ["schedule-channel"],
+      [],
+      [],
+      {},
+      expect.objectContaining({ guildId: "signup-guild" }),
+    );
   });
 
   it("does not republish unchanged schedule source values", async () => {
@@ -595,6 +814,85 @@ describe("operation service authorization and validation", () => {
     expect(publishGuildScheduleAnnouncement).not.toHaveBeenCalled();
   });
 
+  it("applies managed schedule actions and clears the roster on next", async () => {
+    const channel = makeChannel("channel-visible");
+    const { client } = makeClient([channel]);
+    const scheduled = structuredClone(sheet);
+    scheduled.timestamp = 1_800_000_000;
+    scheduled.slots[0]!.signupUserId = "actor";
+    scheduled.slots[0]!.signupDisplayName = "Actor";
+    scheduled.reserves = [
+      {
+        userId: "target",
+        displayName: "Target",
+        charNote: null,
+        isTbc: false,
+      },
+    ];
+    getSignupSheet.mockResolvedValue(scheduled);
+    publishToChannel.mockResolvedValue({
+      id: "sheet-message",
+      channel,
+    } as never);
+    let saved: SignupSheet | undefined;
+    mutateSignupSheet.mockImplementation(
+      async (_guildId, _channelId, mutate) => {
+        const next = structuredClone(scheduled);
+        const error = mutate(next);
+        saved = next;
+        return { sheet: next, error };
+      },
+    );
+
+    await executeSignupOperation(
+      client as never,
+      operation({ action: "sdt", payload: { datetime: "TBD" } }),
+    );
+    expect(saved).toMatchObject({ timestamp: null, scheduleTimezone: null });
+
+    await executeSignupOperation(
+      client as never,
+      operation({ action: "postpone", payload: { value: "2 mins" } }),
+    );
+    expect(saved?.timestamp).toBe(1_800_000_120);
+
+    await executeSignupOperation(
+      client as never,
+      operation({ action: "gonow", payload: {} }),
+    );
+    expect(saved?.timestamp).toBeGreaterThan(1_700_000_000);
+
+    await executeSignupOperation(
+      client as never,
+      operation({ action: "next", payload: { value: "1 hour" } }),
+    );
+    expect(saved?.timestamp).toBe(1_800_003_600);
+    expect(saved?.slots[0]).toMatchObject({
+      signupUserId: null,
+      signupDisplayName: null,
+      isTbc: false,
+    });
+    expect(saved?.reserves).toEqual([]);
+  });
+
+  it("reports invalid managed schedule values before persistence", async () => {
+    const channel = makeChannel("channel-visible");
+    const { client } = makeClient([channel]);
+
+    await expect(
+      executeSignupOperation(
+        client as never,
+        operation({ action: "sdt", payload: { datetime: "tomorrow-ish" } }),
+      ),
+    ).rejects.toThrow("Use date/time format");
+    await expect(
+      executeSignupOperation(
+        client as never,
+        operation({ action: "postpone", payload: { value: "soon" } }),
+      ),
+    ).rejects.toThrow("Invalid time shift.");
+  });
+
   it("resolves a swapped organizer from Discord instead of trusting identity payload", async () => {
     const channel = makeChannel("channel-visible");
     const { client } = makeClient([channel]);
@@ -607,10 +905,13 @@ describe("operation service authorization and validation", () => {
         return { sheet: next, error: null };
       },
     );
-    publishToChannel.mockImplementation(async () => ({
-      id: "sheet-message",
-      channel,
-    }));
+    publishToChannel.mockImplementation(
+      async () =>
+        ({
+          id: "sheet-message",
+          channel,
+        }) as never,
+    );
 
     await executeSignupOperation(
       client as never,
@@ -629,22 +930,26 @@ describe("operation service authorization and validation", () => {
       organizerName: "Target",
       organizerAvatarUrl: "https://cdn.invalid/target.png",
     });
-    expect(channel.send).toHaveBeenCalledWith(expect.objectContaining({
-      content: expect.stringContaining("A\\*ctor"),
-    }));
+    expect(channel.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining("A\\*ctor"),
+      }),
+    );
   });
 
   it("rejects an empty title update", async () => {
     const channel = makeChannel("channel-visible");
     const { client } = makeClient([channel]);
 
-    await expect(executeSignupOperation(
-      client as never,
-      operation({
-        action: "change",
-        payload: { title: "   " },
-      }),
-    )).rejects.toThrow("The run title cannot be empty.");
+    await expect(
+      executeSignupOperation(
+        client as never,
+        operation({
+          action: "change",
+          payload: { title: "   " },
+        }),
+      ),
+    ).rejects.toThrow("The run title cannot be empty.");
     expect(publishToChannel).not.toHaveBeenCalled();
   });
 });

@@ -61,9 +61,7 @@ const setup = (membership = guildMembership) => {
       exchangeCode: jest
         .fn<DiscordOAuthClient["exchangeCode"]>()
         .mockResolvedValue("access-token"),
-      getUser: jest
-        .fn<DiscordOAuthClient["getUser"]>()
-        .mockResolvedValue(user),
+      getUser: jest.fn<DiscordOAuthClient["getUser"]>().mockResolvedValue(user),
       getGuilds: jest
         .fn<DiscordOAuthClient["getGuilds"]>()
         .mockResolvedValue([membership]),
@@ -103,20 +101,24 @@ const setup = (membership = guildMembership) => {
         total: 2,
         currency: "z",
       }),
-    readPayoutStats: jest.fn<
-      NonNullable<WebApiDependencies["readPayoutStats"]>
-    >().mockResolvedValue({
-      personal: {
-        amount: "overall",
-        categories: [{ name: "Test", emoji: "", amount: 2, joinedRuns: 1, totalRuns: 1 }],
-        overall: { amount: 2, joinedRuns: 1, totalRuns: 1 },
-      },
-      guild: {
-        amount: "overall",
-        categories: [{ name: "Test", emoji: "", amount: 2, joinedRuns: 1, totalRuns: 1 }],
-        overall: { amount: 2, joinedRuns: 1, totalRuns: 1 },
-      },
-    }),
+    readPayoutStats: jest
+      .fn<NonNullable<WebApiDependencies["readPayoutStats"]>>()
+      .mockResolvedValue({
+        personal: {
+          amount: "overall",
+          categories: [
+            { name: "Test", emoji: "", amount: 2, joinedRuns: 1, totalRuns: 1 },
+          ],
+          overall: { amount: 2, joinedRuns: 1, totalRuns: 1 },
+        },
+        guild: {
+          amount: "overall",
+          categories: [
+            { name: "Test", emoji: "", amount: 2, joinedRuns: 1, totalRuns: 1 },
+          ],
+          overall: { amount: 2, joinedRuns: 1, totalRuns: 1 },
+        },
+      }),
     botOperations: {
       submit: jest
         .fn<WebApiDependencies["botOperations"]["submit"]>()
@@ -212,9 +214,7 @@ describe("web API", () => {
       .expect((response) => {
         expect(response.body).not.toHaveProperty("notificationSettings");
       });
-    const exports = await agent
-      .get("/api/guilds/guild-1/exports")
-      .expect(200);
+    const exports = await agent.get("/api/guilds/guild-1/exports").expect(200);
     expect(exports.body[0]).not.toHaveProperty("contents");
     expect(exports.body[0]).not.toHaveProperty("participantUserIds");
   });
@@ -225,15 +225,11 @@ describe("web API", () => {
       permissions: "0",
     });
     const agent = await login(app);
-    await agent
-      .get("/api/guilds/guild-1/signup-sheets")
-      .expect(200);
+    await agent.get("/api/guilds/guild-1/signup-sheets").expect(200);
     await agent.get("/api/guilds/guild-1/settings").expect(200);
     await agent.get("/api/guilds/guild-1/exports").expect(200);
     await agent.get("/api/guilds/guild-1/payout/summary").expect(200);
-    await agent
-      .get("/api/guilds/guild-1/payout/details")
-      .expect(200);
+    await agent.get("/api/guilds/guild-1/payout/details").expect(200);
     expect(dependencies.readPayoutDetails).toHaveBeenCalledWith(
       "guild-1",
       "alice#0001",
@@ -246,6 +242,26 @@ describe("web API", () => {
     await agent
       .get("/api/guilds/other/settings")
       .expect(403, { error: "GUILD_FORBIDDEN" });
+  });
+
+  it("serves independently fetchable dashboard sections", async () => {
+    const { app } = setup();
+    const agent = await login(app);
+    const sections = [
+      ["summary", "guild"],
+      ["payouts", "payout"],
+      ["signups", "signups"],
+      ["exports", "exports"],
+      ["stats", "stats"],
+      ["settings", "settings"],
+    ] as const;
+
+    for (const [section, key] of sections) {
+      const response = await agent
+        .get(`/api/guilds/guild-1/dashboard/${section}`)
+        .expect(200);
+      expect(response.body).toHaveProperty(key);
+    }
   });
 
   it("serves the dashboard aggregate expected by the web client", async () => {
@@ -316,15 +332,11 @@ describe("web API", () => {
       >
     ).mockResolvedValue([]);
     const agent = await login(app);
-    await agent
-      .get("/api/guilds/guild-1/signup-sheets")
-      .expect(200, []);
+    await agent.get("/api/guilds/guild-1/signup-sheets").expect(200, []);
     await agent
       .get("/api/guilds/guild-1/signup-sheets/channel-1")
       .expect(404, { error: "SIGNUP_SHEET_NOT_FOUND" });
-    await agent
-      .get("/api/guilds/guild-1/exports")
-      .expect(200, []);
+    await agent.get("/api/guilds/guild-1/exports").expect(200, []);
     const dashboard = await agent
       .get("/api/guilds/guild-1/dashboard")
       .expect(200);
@@ -375,12 +387,17 @@ describe("web API", () => {
 
   it("returns explicit 409 results for unsafe operations", async () => {
     const { app, dependencies } = setup();
-    (dependencies.botOperations.submit as jest.MockedFunction<
-      typeof dependencies.botOperations.submit
-    >).mockImplementationOnce(async (operation) => ({
+    (
+      dependencies.botOperations.submit as jest.MockedFunction<
+        typeof dependencies.botOperations.submit
+      >
+    ).mockImplementationOnce(async (operation) => ({
       operationId: operation.operationId,
       status: "manual-review",
-      result: { error: "ManualReviewError", message: "Manual correction required." },
+      result: {
+        error: "ManualReviewError",
+        message: "Manual correction required.",
+      },
       audit: {
         actor: operation.actor,
         guildId: operation.guildId,
@@ -400,11 +417,14 @@ describe("web API", () => {
 
   it("returns 503 when the bot operation service is unavailable", async () => {
     const { app, dependencies } = setup();
-    (dependencies.botOperations.submit as jest.MockedFunction<
-      typeof dependencies.botOperations.submit
-    >).mockRejectedValueOnce(
-      new (await import("./bot-operation-client.js"))
-        .BotOperationUnavailableError("Bot operation service unavailable."),
+    (
+      dependencies.botOperations.submit as jest.MockedFunction<
+        typeof dependencies.botOperations.submit
+      >
+    ).mockRejectedValueOnce(
+      new (
+        await import("./bot-operation-client.js")
+      ).BotOperationUnavailableError("Bot operation service unavailable."),
     );
     const agent = await login(app);
     await agent
@@ -429,8 +449,8 @@ describe("web API", () => {
       readGuildScopes: jest
         .fn<NonNullable<WebApiDependencies["readGuildScopes"]>>()
         .mockResolvedValue({
-        payoutGuildIds: ["guild-1"],
-        signupGuildIds: ["guild-1"],
+          payoutGuildIds: ["guild-1"],
+          signupGuildIds: ["guild-1"],
         }),
     };
     const refreshedApp = createWebApi({
@@ -509,12 +529,8 @@ describe("web API", () => {
     ).mockResolvedValue({});
     const agent = await login(app);
 
-    await agent
-      .get("/api/guilds/guild-1/signup-sheets")
-      .expect(200, []);
-    const exports = await agent
-      .get("/api/guilds/guild-1/exports")
-      .expect(200);
+    await agent.get("/api/guilds/guild-1/signup-sheets").expect(200, []);
+    const exports = await agent.get("/api/guilds/guild-1/exports").expect(200);
     expect(exports.body).toEqual([
       expect.objectContaining({
         runKey: "run",
@@ -540,9 +556,7 @@ describe("web API", () => {
       },
     });
     const ordinary = await login(withoutManage.app);
-    await ordinary
-      .get("/api/guilds/guild-1/exports")
-      .expect(200, []);
+    await ordinary.get("/api/guilds/guild-1/exports").expect(200, []);
 
     const withManage = setup();
     (
@@ -567,4 +581,3 @@ describe("web API", () => {
     ]);
   });
 });
-

@@ -7,11 +7,14 @@ import express, {
 import session from "express-session";
 import helmet from "helmet";
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { getSignupSheetRevision } from "../utils/signup-sheet-revision.js";
 import { logger } from "../utils/logger.js";
 import { DISCORD_SETTINGS } from "../config/discord-settings.js";
 import type { GuildSettings } from "../types/discord-settings.js";
-import type { PayoutDetails, PayoutSummary } from "../types/payout.js";
+import type {
+  PayoutAmount,
+  PayoutDetails,
+  PayoutSummary,
+} from "../types/payout.js";
 import type { ExportHistory } from "../types/signup-export.js";
 import type { SignupSheet } from "../types/signup-sheet.js";
 import type { PayoutStats } from "../types/stats.js";
@@ -20,14 +23,8 @@ import {
   toGuildSettingsDto,
   toSignupSheetDto,
 } from "./dto.js";
-import {
-  createOAuthState,
-  type DiscordOAuthClient,
-} from "./oauth.js";
-import type {
-  DashboardGuildMembership,
-  DashboardUser,
-} from "./types.js";
+import { createOAuthState, type DiscordOAuthClient } from "./oauth.js";
+import type { DashboardGuildMembership, DashboardUser } from "./types.js";
 import {
   BotOperationUnavailableError,
   type BotOperation,
@@ -37,6 +34,15 @@ import type {
   BotOperationActor,
   BotOperationRecord,
 } from "../internal-bot/types.js";
+import {
+  emptyPayoutSummary,
+  toDashboardExports,
+  toDashboardPayouts,
+  toDashboardSettings,
+  toDashboardSignups,
+  toDashboardStats,
+  toDashboardSummary,
+} from "./dashboard.js";
 
 export interface WebApiDependencies {
   oauth: DiscordOAuthClient;
@@ -57,7 +63,7 @@ export interface WebApiDependencies {
   ): Promise<PayoutDetails>;
   readPayoutSummary(
     guildId: string,
-    amount?: "shareReady" | "pending" | "distributed",
+    amount?: PayoutAmount,
   ): Promise<PayoutSummary>;
   readPayoutStats?(
     guildId: string,
@@ -91,23 +97,10 @@ const sameValue = (left: string, right: string): boolean => {
 };
 
 const asyncRoute =
-  (
-    handler: (
-      request: Request,
-      response: Response,
-    ) => Promise<void>,
-  ) =>
+  (handler: (request: Request, response: Response) => Promise<void>) =>
   (request: Request, response: Response, next: NextFunction): void => {
     void handler(request, response).catch(next);
   };
-
-const getExportStatus = (
-  entry: ExportHistory[string],
-): string => {
-  if (entry.removal) return `removal:${entry.removal.sheets}`;
-  if (entry.sheetsSync?.status) return entry.sheetsSync.status;
-  return entry.threadId ? "synced" : "pending";
-};
 
 const getHttpLogStatus = (statusCode: number): string => {
   if (statusCode >= 500) return "error";
@@ -115,7 +108,7 @@ const getHttpLogStatus = (statusCode: number): string => {
   return "success";
 };
 
-const cacheReader = <T,>(
+const cacheReader = <T>(
   reader: () => Promise<T>,
   key: string,
   values: Map<string, { expiresAt: number; value: Promise<T> }>,
@@ -193,7 +186,7 @@ export const createWebApi = (options: WebApiOptions) => {
   };
   const readPayoutSummary = (
     guildId: string,
-    amount?: "shareReady" | "pending" | "distributed",
+    amount?: PayoutAmount,
   ): Promise<PayoutSummary> =>
     cacheReader(
       () => options.dependencies.readPayoutSummary(guildId, amount),
@@ -228,10 +221,7 @@ export const createWebApi = (options: WebApiOptions) => {
           ? [`guildId=${request.params.guildId}`]
           : []),
         ...(user
-          ? [
-              `userId=${user.id}`,
-              `username=${JSON.stringify(user.username)}`,
-            ]
+          ? [`userId=${user.id}`, `username=${JSON.stringify(user.username)}`]
           : []),
       ].join(" ");
       if (response.statusCode >= 500) logger.error(context);
@@ -285,16 +275,13 @@ export const createWebApi = (options: WebApiOptions) => {
   app.get(
     "/auth/discord/callback",
     asyncRoute(async (request, response) => {
-      const code = typeof request.query.code === "string" ? request.query.code : "";
+      const code =
+        typeof request.query.code === "string" ? request.query.code : "";
       const returnedState =
         typeof request.query.state === "string" ? request.query.state : "";
       const savedState = request.session.oauthState;
       delete request.session.oauthState;
-      if (
-        !code ||
-        !savedState ||
-        !sameValue(returnedState, savedState.state)
-      ) {
+      if (!code || !savedState || !sameValue(returnedState, savedState.state)) {
         response.status(400).json({ error: "INVALID_OAUTH_STATE" });
         return;
       }
@@ -326,43 +313,38 @@ export const createWebApi = (options: WebApiOptions) => {
     "/auth/logout",
     asyncRoute(async (request, response) => {
       await new Promise<void>((resolve, reject) =>
-        request.session.destroy((error) =>
-          error ? reject(error) : resolve(),
-        ),
+        request.session.destroy((error) => (error ? reject(error) : resolve())),
       );
       response.clearCookie("botbito.sid");
       response.redirect(options.appOrigin ?? "/");
     }),
   );
 
-  app.use(
-    "/api",
-    async (request, response, next) => {
-      if (
-        !request.session.user ||
-        !request.session.guilds ||
-        !request.session.accessToken
-      ) {
-        response.status(401).json({ error: "UNAUTHENTICATED" });
+  app.use("/api", async (request, response, next) => {
+    if (
+      !request.session.user ||
+      !request.session.guilds ||
+      !request.session.accessToken
+    ) {
+      response.status(401).json({ error: "UNAUTHENTICATED" });
+      return;
+    }
+    const membershipCacheAge =
+      Date.now() - (request.session.guildsCheckedAt ?? 0);
+    if (membershipCacheAge >= 60_000) {
+      try {
+        request.session.guilds = await options.dependencies.oauth.getGuilds(
+          request.session.accessToken,
+        );
+        request.session.guildsCheckedAt = Date.now();
+      } catch {
+        response.status(401).json({ error: "OAUTH_REVALIDATION_FAILED" });
         return;
       }
-      const membershipCacheAge =
-        Date.now() - (request.session.guildsCheckedAt ?? 0);
-      if (membershipCacheAge >= 60_000) {
-        try {
-          request.session.guilds = await options.dependencies.oauth.getGuilds(
-            request.session.accessToken,
-          );
-          request.session.guildsCheckedAt = Date.now();
-        } catch {
-          response.status(401).json({ error: "OAUTH_REVALIDATION_FAILED" });
-          return;
-        }
-      }
-      await refreshConfiguration();
-      next();
-    },
-  );
+    }
+    await refreshConfiguration();
+    next();
+  });
 
   app.get("/api/me", (request, response) => {
     const user = (request as AuthenticatedRequest).session.user;
@@ -527,161 +509,144 @@ export const createWebApi = (options: WebApiOptions) => {
     mutationResponse(response, result);
   };
 
+  const dashboardSummary = (request: Request) => {
+    const guildId = request.params.guildId as string;
+    const membership = request.session.guilds!.find(
+      (guild) => guild.id === guildId,
+    )!;
+    return toDashboardSummary(
+      guildId,
+      membership,
+      payoutGuildIds.has(guildId),
+      signupGuildIds.has(guildId),
+    );
+  };
+  const dashboardPayouts = async (request: Request) => {
+    const guildId = request.params.guildId as string;
+    const user = (request as AuthenticatedRequest).session.user;
+    const [pending, shareReady, distributed] = payoutGuildIds.has(guildId)
+      ? await Promise.all([
+          readPayoutSummary(guildId, "pending"),
+          readPayoutSummary(guildId, "shareReady"),
+          readPayoutSummary(guildId, "distributed"),
+        ])
+      : [
+          emptyPayoutSummary("pending"),
+          emptyPayoutSummary("shareReady"),
+          emptyPayoutSummary("distributed"),
+        ];
+    return toDashboardPayouts(user, pending, shareReady, distributed);
+  };
+  const dashboardSignups = async (request: Request) => {
+    const guildId = request.params.guildId as string;
+    const user = (request as AuthenticatedRequest).session.user;
+    const sheets = signupGuildIds.has(guildId)
+      ? await readAccessibleSheets(guildId, user.id)
+      : {};
+    return toDashboardSignups(sheets);
+  };
+  const dashboardExports = async (request: Request) => {
+    const guildId = request.params.guildId as string;
+    if (!payoutGuildIds.has(guildId)) return { exports: [] };
+    const user = (request as AuthenticatedRequest).session.user;
+    const membership = request.session.guilds!.find(
+      (guild) => guild.id === guildId,
+    )!;
+    const exports = await options.dependencies.readSignupExports(guildId);
+    const accessibleExports = await readAccessibleExports(
+      guildId,
+      user.id,
+      membership,
+      exports,
+    );
+    return toDashboardExports(accessibleExports);
+  };
+  const dashboardStats = async (request: Request) => {
+    const guildId = request.params.guildId as string;
+    const user = (request as AuthenticatedRequest).session.user;
+    const stats =
+      payoutGuildIds.has(guildId) && options.dependencies.readPayoutStats
+        ? await readPayoutStats(guildId, user.tag ?? user.username)
+        : null;
+    return toDashboardStats(stats);
+  };
+  const dashboardSettings = async (request: Request) => {
+    const guildId = request.params.guildId as string;
+    const settings = await options.dependencies.readGuildSettings(guildId);
+    if (!settings) return null;
+    return toDashboardSettings(settings);
+  };
+  const sendDashboardSection = async (
+    response: Response,
+    section: unknown,
+  ): Promise<void> => {
+    const value = await section;
+    if (value === null) {
+      response.status(404).json({ error: "GUILD_SETTINGS_NOT_FOUND" });
+      return;
+    }
+    response.json(value);
+  };
+
+  app.get(
+    "/api/guilds/:guildId/dashboard/summary",
+    asyncRoute(async (request, response) => {
+      await sendDashboardSection(response, dashboardSummary(request));
+    }),
+  );
+  app.get(
+    "/api/guilds/:guildId/dashboard/payouts",
+    asyncRoute(async (request, response) => {
+      await sendDashboardSection(response, dashboardPayouts(request));
+    }),
+  );
+  app.get(
+    "/api/guilds/:guildId/dashboard/signups",
+    asyncRoute(async (request, response) => {
+      await sendDashboardSection(response, dashboardSignups(request));
+    }),
+  );
+  app.get(
+    "/api/guilds/:guildId/dashboard/exports",
+    asyncRoute(async (request, response) => {
+      await sendDashboardSection(response, dashboardExports(request));
+    }),
+  );
+  app.get(
+    "/api/guilds/:guildId/dashboard/stats",
+    asyncRoute(async (request, response) => {
+      await sendDashboardSection(response, dashboardStats(request));
+    }),
+  );
+  app.get(
+    "/api/guilds/:guildId/dashboard/settings",
+    asyncRoute(async (request, response) => {
+      await sendDashboardSection(response, dashboardSettings(request));
+    }),
+  );
   app.get(
     "/api/guilds/:guildId/dashboard",
     asyncRoute(async (request, response) => {
-      const guildId = request.params.guildId! as string;
-      const user = (request as AuthenticatedRequest).session.user;
-      const membership = request.session.guilds!.find(
-        (guild) => guild.id === guildId,
-      )!;
-      const payoutEnabled = payoutGuildIds.has(guildId);
-      const emptySummary = (
-        amount: "pending" | "shareReady" | "distributed",
-      ): PayoutSummary => ({
-        amount,
-        payouts: [],
-        total: 0,
-        currency: "z",
-      });
-      const [settings, sheets, exports, pending, shareReady, distributed, stats] =
+      const [summary, payouts, signups, exports, stats, settings] =
         await Promise.all([
-          options.dependencies.readGuildSettings(guildId),
-          signupGuildIds.has(guildId)
-            ? readAccessibleSheets(guildId, user.id)
-            : Promise.resolve<Record<string, SignupSheet>>({}),
-          payoutEnabled
-            ? options.dependencies.readSignupExports(guildId)
-            : Promise.resolve<ExportHistory>({}),
-          payoutEnabled
-            ? readPayoutSummary(guildId, "pending")
-            : Promise.resolve(emptySummary("pending")),
-          payoutEnabled
-            ? readPayoutSummary(guildId, "shareReady")
-            : Promise.resolve(emptySummary("shareReady")),
-          payoutEnabled
-            ? readPayoutSummary(guildId, "distributed")
-            : Promise.resolve(emptySummary("distributed")),
-          payoutEnabled && options.dependencies.readPayoutStats
-            ? readPayoutStats(guildId, user.tag ?? user.username)
-            : Promise.resolve(null),
+          Promise.resolve(dashboardSummary(request)),
+          dashboardPayouts(request),
+          dashboardSignups(request),
+          dashboardExports(request),
+          dashboardStats(request),
+          dashboardSettings(request),
         ]);
       if (!settings) {
         response.status(404).json({ error: "GUILD_SETTINGS_NOT_FOUND" });
         return;
       }
-      const accessibleExports = await readAccessibleExports(
-        guildId,
-        user.id,
-        membership,
-        exports,
-      );
-      const memberByTag = new Map(
-        [...pending.payouts, ...shareReady.payouts, ...distributed.payouts].map(
-          (member) => [
-            member.discordTag,
-            {
-              displayName: member.displayName,
-              discordTag: member.discordTag,
-              pending: 0,
-              shareReady: 0,
-              distributed: 0,
-            },
-          ],
-        ),
-      );
-
-      for (const [amount, summary] of [
-        ["pending", pending],
-        ["shareReady", shareReady],
-        ["distributed", distributed],
-      ] as const) {
-        for (const payout of summary.payouts) {
-          memberByTag.get(payout.discordTag)![amount] = payout.amount;
-        }
-      }
-      const members = [...memberByTag.values()].sort((left, right) =>
-        left.displayName.localeCompare(right.displayName),
-      );
-      let personalPermissionBits = 0n;
-      try {
-        personalPermissionBits = BigInt(membership.permissions);
-      } catch {
-        // The permission DTO below uses owner fallback in this case.
-      }
       response.json({
-        guild: {
-          id: membership.id,
-          name: membership.name,
-          iconUrl: membership.iconUrl,
-          isPayoutEnabled: payoutGuildIds.has(guildId),
-          isSignupEnabled: signupGuildIds.has(guildId),
-          permissions: {
-            administrator:
-              membership.owner || (personalPermissionBits & 0x8n) !== 0n,
-            manageGuild:
-              membership.owner || (personalPermissionBits & 0x20n) !== 0n,
-          },
-        },
-        payout: {
-          currency: "z",
-          personal:
-            members.find(
-              (member) =>
-                member.discordTag.replace(/^@/, "").toLowerCase() ===
-                (user.tag ?? user.username).replace(/^@/, "").toLowerCase(),
-            ) ?? null,
-          members,
-          totalPending: pending.total,
-          totalShareReady: shareReady.total,
-          totalDistributed: distributed.total,
-        },
-        signups: Object.values(sheets).map((sheet) => ({
-          channelId: sheet.channelId,
-          title: sheet.title,
-          organizerName: sheet.organizerName,
-          timestamp: sheet.timestamp,
-          partySizes: sheet.partySizes,
-          slots: sheet.slots.map((slot) => ({
-            number: slot.number,
-            role: slot.role,
-            signupDisplayName: slot.signupDisplayName,
-            charNote: slot.charNote,
-            isTbc: slot.isTbc ?? false,
-          })),
-          reserves: sheet.reserves.map((reserve) => ({
-            displayName: reserve.displayName,
-            charNote: reserve.charNote,
-            isTbc: reserve.isTbc ?? false,
-          })),
-          notes: sheet.notes,
-          updatedAt: getSignupSheetRevision(sheet),
-        })),
-        exports: Object.entries(accessibleExports).map(([id, entry]) => ({
-            id,
-            threadId: entry.threadId,
-            organizerName: entry.organizerName ?? null,
-            signupChannelId: entry.signupChannelId ?? null,
-            participantCount:
-              entry.participantUserIds?.length ??
-              entry.sheetsSync?.userIds.length ??
-              0,
-            status: getExportStatus(entry),
-            finalizationStatus: entry.shareFinalization?.status ?? null,
-          })),
-        stats: {
-          personal: stats?.personal.categories ?? [],
-          guild: stats?.guild.categories ?? [],
-        },
-        settings: {
-          payoutChannelId: settings.payoutSheetChannelId ?? null,
-          cooldownInstanceTypes: settings.cooldownInstanceTypes.map(
-            (instance) => ({ name: instance.name }),
-          ),
-          multiplierInstanceTypes: settings.multiplierInstanceTypes,
-          scheduleChannelIds:
-            settings.guildScheduleSource.scheduleTextChannelIds,
-        },
+        ...summary,
+        ...payouts,
+        ...signups,
+        ...exports,
+        ...stats,
+        ...settings,
       });
     }),
   );
@@ -689,12 +654,7 @@ export const createWebApi = (options: WebApiOptions) => {
   app.post(
     "/api/guilds/:guildId/signup-sheets/:channelId/actions",
     asyncRoute(async (request, response) => {
-      if (
-        !requireSignupGuild(
-          response,
-          request.params.guildId! as string,
-        )
-      ) {
+      if (!requireSignupGuild(response, request.params.guildId! as string)) {
         return;
       }
       const body = request.body as Record<string, unknown>;
@@ -718,16 +678,14 @@ export const createWebApi = (options: WebApiOptions) => {
   app.post(
     "/api/guilds/:guildId/exports",
     asyncRoute(async (request, response) => {
-      if (
-        !requirePayoutGuild(
-          response,
-          request.params.guildId! as string,
-        )
-      ) {
+      if (!requirePayoutGuild(response, request.params.guildId! as string)) {
         return;
       }
       const body = request.body as Record<string, unknown>;
-      if (typeof body.action !== "string" || typeof body.signupChannelId !== "string") {
+      if (
+        typeof body.action !== "string" ||
+        typeof body.signupChannelId !== "string"
+      ) {
         response.status(400).json({ error: "INVALID_OPERATION" });
         return;
       }
@@ -743,12 +701,7 @@ export const createWebApi = (options: WebApiOptions) => {
   app.post(
     "/api/guilds/:guildId/exports/:threadId/actions",
     asyncRoute(async (request, response) => {
-      if (
-        !requirePayoutGuild(
-          response,
-          request.params.guildId! as string,
-        )
-      ) {
+      if (!requirePayoutGuild(response, request.params.guildId! as string)) {
         return;
       }
       const body = request.body as Record<string, unknown>;
@@ -768,12 +721,7 @@ export const createWebApi = (options: WebApiOptions) => {
   app.post(
     "/api/guilds/:guildId/payouts/releases",
     asyncRoute(async (request, response) => {
-      if (
-        !requirePayoutGuild(
-          response,
-          request.params.guildId! as string,
-        )
-      ) {
+      if (!requirePayoutGuild(response, request.params.guildId! as string)) {
         return;
       }
       const body = request.body as Record<string, unknown>;
@@ -893,9 +841,7 @@ export const createWebApi = (options: WebApiOptions) => {
           await readAccessibleExports(
             guildId,
             authenticated.session.user.id,
-            authenticated.session.guilds.find(
-              (guild) => guild.id === guildId,
-            )!,
+            authenticated.session.guilds.find((guild) => guild.id === guildId)!,
             exports,
           ),
         ),
@@ -923,8 +869,7 @@ export const createWebApi = (options: WebApiOptions) => {
     asyncRoute(async (request, response) => {
       const guildId = request.params.guildId! as string;
       if (!requirePayoutGuild(response, guildId)) return;
-      const amount =
-        request.query.amount ?? "shareReady";
+      const amount = request.query.amount ?? "shareReady";
       if (
         amount !== "shareReady" &&
         amount !== "pending" &&
@@ -933,36 +878,35 @@ export const createWebApi = (options: WebApiOptions) => {
         response.status(400).json({ error: "INVALID_PAYOUT_AMOUNT" });
         return;
       }
-      response.json(
-        await readPayoutSummary(
-          guildId,
-          amount,
-        ),
-      );
+      response.json(await readPayoutSummary(guildId, amount));
     }),
   );
 
   app.use(
-    (error: unknown, _request: Request, response: Response, _next: NextFunction) => {
-    logger.error("Web API request failed:", error);
-    if (
-      error instanceof BotOperationUnavailableError ||
-      (error as { code?: string })?.code ===
-        "BOT_OPERATION_SERVICE_UNAVAILABLE"
-    ) {
-      response.status(503).json({
-        error: "BOT_OPERATION_SERVICE_UNAVAILABLE",
-        message:
-          error instanceof Error
-            ? error.message
-            : "The Discord bot operation service is unavailable.",
-        },
-      );
-      return;
-    }
-    response.status(500).json({ error: "INTERNAL_ERROR" });
-  });
+    (
+      error: unknown,
+      _request: Request,
+      response: Response,
+      _next: NextFunction,
+    ) => {
+      logger.error("Web API request failed:", error);
+      if (
+        error instanceof BotOperationUnavailableError ||
+        (error as { code?: string })?.code ===
+          "BOT_OPERATION_SERVICE_UNAVAILABLE"
+      ) {
+        response.status(503).json({
+          error: "BOT_OPERATION_SERVICE_UNAVAILABLE",
+          message:
+            error instanceof Error
+              ? error.message
+              : "The Discord bot operation service is unavailable.",
+        });
+        return;
+      }
+      response.status(500).json({ error: "INTERNAL_ERROR" });
+    },
+  );
 
   return app;
 };
-
