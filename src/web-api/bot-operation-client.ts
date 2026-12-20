@@ -8,6 +8,11 @@ export type BotOperation = BotOperationRequest;
 export interface BotOperationClient {
   submit(operation: BotOperation): Promise<BotOperationRecord>;
   get(operationId: string): Promise<BotOperationRecord | null>;
+  getAccessibleSignupChannels(
+    guildId: string,
+    userId: string,
+    channelIds: readonly string[],
+  ): Promise<string[]>;
 }
 
 export class BotOperationUnavailableError extends Error {
@@ -42,6 +47,7 @@ export const submitBotOperation = async (
         "content-type": "application/json",
       },
       body: JSON.stringify(operation),
+      signal: AbortSignal.timeout(10_000),
     });
   } catch (error) {
     throw new BotOperationUnavailableError(
@@ -49,11 +55,13 @@ export const submitBotOperation = async (
       { cause: error },
     );
   }
-  const body = (await response.json()) as BotOperationRecord;
   if (!response.ok && response.status !== 409) {
-    throw new Error(`Bot operation rejected (${response.status})`);
+    const detail = await response.text();
+    throw new Error(
+      `Bot operation rejected (${response.status})${detail ? `: ${detail}` : ""}`,
+    );
   }
-  return body;
+  return (await response.json()) as BotOperationRecord;
 };
 
 export const getBotOperation = async (
@@ -64,11 +72,54 @@ export const getBotOperation = async (
   const url = assertLoopback(baseUrl);
   const response = await fetch(
     new URL(`/internal/operations/${encodeURIComponent(operationId)}`, url),
-    { headers: { authorization: `Bearer ${token}` } },
+    {
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(10_000),
+    },
   );
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Bot operation lookup rejected (${response.status})`);
   return (await response.json()) as BotOperationRecord;
+};
+
+export const getAccessibleSignupChannels = async (
+  baseUrl: string,
+  token: string,
+  guildId: string,
+  userId: string,
+  channelIds: readonly string[],
+): Promise<string[]> => {
+  const url = assertLoopback(baseUrl);
+  let response: Response;
+  try {
+    response = await fetch(new URL("/internal/channel-access", url), {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ guildId, userId, channelIds }),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (error) {
+    throw new BotOperationUnavailableError(
+      "The Discord bot operation service is unavailable. Start the bot gateway process and retry.",
+      { cause: error },
+    );
+  }
+  if (!response.ok) {
+    throw new BotOperationUnavailableError(
+      `The Discord bot authorization service rejected the request (${response.status}).`,
+    );
+  }
+  const body = (await response.json()) as { channelIds?: unknown };
+  if (
+    !Array.isArray(body.channelIds) ||
+    body.channelIds.some((channelId) => typeof channelId !== "string")
+  ) {
+    throw new Error("Bot channel authorization returned an invalid response.");
+  }
+  return body.channelIds;
 };
 
 export const createBotOperationClient = (
@@ -77,5 +128,13 @@ export const createBotOperationClient = (
 ): BotOperationClient => ({
   submit: (operation) => submitBotOperation(baseUrl, token, operation),
   get: (operationId) => getBotOperation(baseUrl, token, operationId),
+  getAccessibleSignupChannels: (guildId, userId, channelIds) =>
+    getAccessibleSignupChannels(
+      baseUrl,
+      token,
+      guildId,
+      userId,
+      channelIds,
+    ),
 });
 

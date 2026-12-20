@@ -1,17 +1,23 @@
 import {
   ChannelType,
+  escapeMarkdown,
   MessageFlags,
   PermissionFlagsBits,
   type ChatInputCommandInteraction,
   type Client,
   type Guild,
+  type GuildMember,
   type Message,
   type MessageCreateOptions,
   type MessagePayload,
   type TextBasedChannel,
   type User,
 } from "discord.js";
-import { DISCORD_SETTINGS } from "../config/discord-settings.js";
+import {
+  DISCORD_SETTINGS,
+  PAYOUT_GUILD_IDS,
+  SIGNUP_GUILD_IDS,
+} from "../config/discord-settings.js";
 import {
   executeAdd,
   executeCharNote,
@@ -21,6 +27,7 @@ import {
   executeSwap,
   executeTbc,
   publishToChannel,
+  resolveTargetUser,
   sendActionNotices,
   sendReplacementNotices,
   type AddOptions,
@@ -118,6 +125,7 @@ interface WebInteraction {
   deferred: boolean;
   replied: boolean;
   lastMessage?: Message;
+  privateContent?: string;
   memberPermissions: { has: (permission: bigint) => boolean };
   deferReply(): Promise<void>;
   reply(options: unknown): Promise<Message>;
@@ -143,6 +151,112 @@ const sendMessage = async (
   }
   return channel.send(options);
 };
+
+const channelPermissionsFor = (
+  channel: TextBasedChannel,
+  member: GuildMember,
+): boolean => {
+  if (!("permissionsFor" in channel)) return false;
+  const permissions = channel.permissionsFor(member);
+  return Boolean(
+    permissions?.has([
+      PermissionFlagsBits.ViewChannel,
+      PermissionFlagsBits.SendMessages,
+      PermissionFlagsBits.UseApplicationCommands,
+    ]),
+  );
+};
+
+const assertMemberCanWriteChannel = async (
+  guild: Guild,
+  userId: string,
+  channel: TextBasedChannel,
+): Promise<void> => {
+  const member = await guild.members.fetch(userId);
+  const channelAllowed = channelPermissionsFor(channel, member);
+  let parentAllowed = true;
+  if (channel.isThread()) {
+    const parent = channel.parent ??
+      (channel.parentId ? await guild.channels.fetch(channel.parentId) : null);
+    parentAllowed = Boolean(
+      parent?.isTextBased() &&
+      channelPermissionsFor(parent as TextBasedChannel, member),
+    );
+  }
+  if (!channelAllowed || !parentAllowed) {
+    const error = new Error(
+      "You do not have permission to view and post to this Discord channel.",
+    );
+    Object.assign(error, { code: "FORBIDDEN" });
+    throw error;
+  }
+};
+
+export const filterAccessibleSignupSheetChannels = async (
+  client: Client,
+  guildId: string,
+  userId: string,
+  channelIds: readonly string[],
+): Promise<string[]> => {
+  const guild = await client.guilds.fetch(guildId);
+  const member = await guild.members.fetch(userId);
+  const ids = [...new Set(channelIds)];
+  const accessible = await Promise.all(ids.map(async (id) => {
+    try {
+      const channel = await guild.channels.fetch(id);
+      if (!channel?.isTextBased()) return null;
+      if (!channelPermissionsFor(channel as TextBasedChannel, member)) return null;
+      if (channel.isThread()) {
+        const parent = channel.parent ??
+          (channel.parentId ? await guild.channels.fetch(channel.parentId) : null);
+        if (
+          !parent?.isTextBased() ||
+          !channelPermissionsFor(parent as TextBasedChannel, member)
+        ) {
+          return null;
+        }
+      }
+      return id;
+    } catch {
+      return null;
+    }
+  }));
+  return accessible.filter((id): id is string => id !== null);
+};
+
+const assertOperationGuildAllowed = (operation: BotOperationRequest): void => {
+  const allowedGuilds =
+    operation.type === "payout-release" || operation.type === "export-action"
+      ? PAYOUT_GUILD_IDS
+      : SIGNUP_GUILD_IDS;
+  if (!allowedGuilds.includes(operation.guildId)) {
+    const error = new Error("This guild is not enabled for this operation.");
+    Object.assign(error, { code: "FORBIDDEN" });
+    throw error;
+  }
+};
+
+const replyContent = (options: unknown): string => {
+  if (typeof options === "string") return options;
+  if (options && typeof options === "object" && "content" in options) {
+    const content = (options as { content?: unknown }).content;
+    if (typeof content === "string") return content;
+  }
+  return "";
+};
+
+const isEphemeralReply = (options: unknown): boolean =>
+  Boolean(
+    options &&
+    typeof options === "object" &&
+    "flags" in options &&
+    ((options as { flags?: unknown }).flags === MessageFlags.Ephemeral ||
+      (
+        typeof (options as { flags?: unknown }).flags === "number" &&
+        (BigInt((options as { flags: number }).flags) &
+          BigInt(MessageFlags.Ephemeral)) !== 0n
+      )),
+  );
 
 const createWebInteraction = (
   client: Client,
@@ -176,13 +290,14 @@ const createWebInteraction = (
     },
     async reply(options) {
       this.replied = true;
-      if (
-        options &&
-        typeof options === "object" &&
-        "flags" in options &&
-        options.flags === MessageFlags.Ephemeral
-      ) {
+      if (isEphemeralReply(options)) {
         this.failed = true;
+        this.privateContent = replyContent(options);
+        return {
+          id: "web-private-reply",
+          channel,
+          content: this.privateContent,
+        } as Message;
       }
       this.lastMessage = await sendMessage(
         channel,
@@ -200,6 +315,15 @@ const createWebInteraction = (
     },
     async followUp(options) {
       this.replied = true;
+      if (isEphemeralReply(options)) {
+        this.failed = true;
+        this.privateContent = replyContent(options);
+        return {
+          id: "web-private-follow-up",
+          channel,
+          content: this.privateContent,
+        } as Message;
+      }
       this.lastMessage = await sendMessage(
         channel,
         options as DiscordMessageOptions,
@@ -221,6 +345,7 @@ export const getInteractionContext = async (
   client: Client,
   operation: BotOperationRequest,
 ): Promise<{ interaction: ChatInputCommandInteraction; channel: TextBasedChannel }> => {
+  assertOperationGuildAllowed(operation);
   const guild = await client.guilds.fetch(operation.guildId);
   const channelId = operation.channelId ?? operation.threadId;
   if (!channelId) throw new Error("A Discord channel is required.");
@@ -228,6 +353,11 @@ export const getInteractionContext = async (
   if (!channel?.isTextBased()) {
     throw new Error("The Discord channel is unavailable or not text based.");
   }
+  await assertMemberCanWriteChannel(
+    guild,
+    operation.actor.userId,
+    channel as TextBasedChannel,
+  );
   const user = await client.users.fetch(operation.actor.userId);
   const interaction = createWebInteraction(
     client,
@@ -257,7 +387,7 @@ const publishUpdatedSheet = async (
     "The signup data was saved, but its updated Discord embed could not be confirmed.",
   );
   await sendMessage(message.channel, {
-    content: `**${actorName}** performed \`${action}\` from the web dashboard.`,
+    content: `**${escapeMarkdown(actorName)}** performed \`${action}\` from the web dashboard.`,
     allowedMentions: { parse: [] },
   });
 };
@@ -275,6 +405,7 @@ const executeOccupiedAdd = async (
   interaction: ChatInputCommandInteraction,
   requested: number[],
   addOptions: AddOptions,
+  target: Pick<User, "id" | "displayName">,
 ): Promise<Record<string, unknown>> => {
   const appliedLabels: string[] = [];
   const replacedEntries: { userId: string; label: string }[] = [];
@@ -286,14 +417,14 @@ const executeOccupiedAdd = async (
       for (const number of requested) {
         const slot = current.slots.find((candidate) => candidate.number === number);
         if (!slot) return `Slot ${number} does not exist.`;
-        if (slot.signupUserId && slot.signupUserId !== operation.actor.userId) {
+        if (slot.signupUserId && slot.signupUserId !== target.id) {
           replacedEntries.push({
             userId: slot.signupUserId,
             label: formatSlotLabel(slot),
           });
         }
-        slot.signupUserId = operation.actor.userId;
-        slot.signupDisplayName = operation.actor.displayName;
+        slot.signupUserId = target.id;
+        slot.signupDisplayName = target.displayName;
         slot.charNote = addOptions.char?.trim() || null;
         slot.isTbc = addOptions.tbc ?? false;
         appliedLabels.push(formatSlotLabel(slot));
@@ -313,18 +444,37 @@ const executeOccupiedAdd = async (
   await sendActionNotices(
     interaction,
     "added",
-    [{ userId: operation.actor.userId, labels: appliedLabels }],
+    [{ userId: target.id, labels: appliedLabels }],
     sheet.title,
     getAddNoticeDetail(addOptions),
   );
   await sendReplacementNotices(
     interaction,
     mergeActionNotices(replacedEntries),
-    operation.actor.userId,
-    operation.actor.displayName,
+    target.id,
+    target.displayName,
     sheet.title,
   );
   return { sheet, updatedAt: sheetRevision(sheet) };
+};
+
+const parseWebOccupiedAdd = (
+  rawInput: string,
+): { numbers: number[]; mention: string } | null => {
+  const match = /^\d+(?:\s*,\s*\d+)*(?:\s+(.+))?$/.exec(rawInput.trim());
+  if (!match) return null;
+  const position = rawInput.trim().slice(
+    0,
+    match[1] ? rawInput.trim().length - match[1].length : undefined,
+  ).trim();
+  const numbers = position.split(",").map((part) => Number(part.trim()));
+  if (
+    !numbers.length ||
+    numbers.some((number) => !Number.isInteger(number) || number < 1)
+  ) {
+    return null;
+  }
+  return { numbers: [...new Set(numbers)], mention: match[1]?.trim() ?? "" };
 };
 
 const executeSimpleSignupAction = async (
@@ -346,21 +496,30 @@ const executeSimpleSignupAction = async (
     case "add":
       {
         const input = stringValue(payload, "input", true)!;
-        const requested = input
-          .split(/\s+/)[0]!
-          .split(",")
-          .map(Number)
-          .filter((value) => Number.isInteger(value));
-        const occupied = requested.some((number) =>
-          existing.slots.find((slot) => slot.number === number)?.signupUserId,
+        const parsed = parseWebOccupiedAdd(input);
+        const requestedValid = parsed?.numbers.every((number) =>
+          existing.slots.some((slot) => slot.number === number),
         );
-        if (occupied && payload.replaceOccupied !== true) {
-          throw new OperationConflictError(
-            "An occupied slot needs explicit replacement confirmation.",
+        if (parsed && requestedValid) {
+          const occupied = parsed.numbers.some((number) =>
+            existing.slots.find((slot) => slot.number === number)?.signupUserId,
           );
-        }
-        if (occupied) {
-          return executeOccupiedAdd(operation, interaction, requested, addOptions);
+          if (occupied && payload.replaceOccupied === true) {
+            const target = parsed.mention
+              ? await resolveTargetUser(interaction, parsed.mention)
+              : interaction.user;
+            if (!target) {
+              await executeAdd(interaction, input, addOptions);
+              break;
+            }
+            return executeOccupiedAdd(
+              operation,
+              interaction,
+              parsed.numbers,
+              addOptions,
+              target,
+            );
+          }
         }
       }
       await executeAdd(interaction, stringValue(payload, "input", true)!, addOptions);
@@ -397,8 +556,10 @@ const executeSimpleSignupAction = async (
       return executeManagedSignupAction(client, operation, interaction, existing);
   }
   if ((interaction as unknown as WebInteraction).failed) {
+    const errorMessage = (interaction as unknown as WebInteraction).privateContent;
     throw new OperationConflictError(
-      "The Discord signup action rejected the request. Review the message posted in its channel.",
+      errorMessage ||
+        "The Discord signup action rejected the request.",
     );
   }
   const updated = await getSignupSheet(operation.guildId, operation.channelId!);
@@ -458,11 +619,14 @@ const applyScheduleShift = (
 
 const applyOrganizerChange = (
   sheet: SignupSheet,
-  payload: Record<string, unknown>,
+  member: GuildMember,
 ): void => {
-  sheet.organizerId = stringValue(payload, "userId", true)!;
-  sheet.organizerName = stringValue(payload, "displayName", true)!;
-  sheet.organizerAvatarUrl = stringValue(payload, "avatarUrl", false) ?? "";
+  sheet.organizerId = member.id;
+  sheet.organizerName = member.displayName;
+  sheet.organizerAvatarUrl = member.displayAvatarURL({
+    extension: "png",
+    size: 512,
+  });
 };
 
 const applyPartySizes = (
@@ -537,7 +701,10 @@ const applySignupSetupChange = (
   guildId: string,
 ): string | null => {
   const title = stringValue(payload, "title", false);
-  if (title !== undefined) sheet.title = title.trim();
+  if (title !== undefined) {
+    if (!title.trim()) return "The run title cannot be empty.";
+    sheet.title = title.trim();
+  }
   const timezoneValue = stringValue(payload, "serverTimezone", false);
   if (timezoneValue !== undefined) {
     const timezone = parseServerTimezone(timezoneValue);
@@ -571,6 +738,11 @@ const executeManagedSignupAction = async (
   }
   let refreshSchedule = false;
   let notice = "";
+  const organizerMember = action === "swaporganizer"
+    ? await interaction.guild!.members.fetch(
+        stringValue(payload, "userId", true)!,
+      )
+    : null;
   const applyMutation = (
     sheet: SignupSheet,
   ): string | null => {
@@ -591,7 +763,7 @@ const executeManagedSignupAction = async (
       return null;
     }
     if (action === "swaporganizer") {
-      applyOrganizerChange(sheet, payload);
+      applyOrganizerChange(sheet, organizerMember!);
       notice = "changed the organizer";
       return null;
     }
@@ -621,7 +793,7 @@ const executeManagedSignupAction = async (
   }
   if (notice) {
     await sendMessage(interaction.channel!, {
-      content: `**${operation.actor.displayName}** has ${notice}.`,
+      content: `**${escapeMarkdown(operation.actor.displayName)}** has ${notice}.`,
       allowedMentions: { parse: [] },
     });
   }
@@ -681,13 +853,13 @@ const executeSignupSetup = async (
   client: Client,
   operation: BotOperationRequest,
 ): Promise<unknown> => {
+  const { interaction } = await getInteractionContext(client, operation);
   const sheet = buildSetupSheet(operation);
   if (!(await createSignupSheet(sheet))) {
     throw new OperationConflictError(
       "A signup sheet already exists. Use the change action.",
     );
   }
-  const { interaction } = await getInteractionContext(client, operation);
   await publishUpdatedSheet(
     interaction,
     sheet,
@@ -702,6 +874,7 @@ export const executeSignupOperation = async (
   client: Client,
   operation: BotOperationRequest,
 ): Promise<unknown> => {
+  assertOperationGuildAllowed(operation);
   if (!operation.channelId) throw new Error("channelId is required.");
   if (!operation.action) throw new Error("Signup action is required.");
   if (operation.action === "setup") {
@@ -823,10 +996,12 @@ const isValidInstanceType = (value: unknown): boolean => {
   const instance = value as Record<string, unknown>;
   return (
     typeof instance.name === "string" &&
+    instance.name.trim().length > 0 &&
     Array.isArray(instance.keywords) &&
     instance.keywords.every((keyword) => typeof keyword === "string") &&
     typeof instance.maxAttempts === "number" &&
     Number.isInteger(instance.maxAttempts) &&
+    instance.maxAttempts > 0 &&
     typeof instance.emoji === "string" &&
     (!("initials" in instance) || typeof instance.initials === "string")
   );
@@ -846,6 +1021,10 @@ const applyInstanceSettingsPatch = (
       }
       prospective.cooldownInstanceTypes =
         patch.cooldownInstanceTypes as GuildSettings["cooldownInstanceTypes"];
+      const names = prospective.cooldownInstanceTypes.map(({ name }) => name);
+      if (new Set(names).size !== names.length) {
+        throw new Error("Cooldown instance type names must be unique.");
+      }
     }
     if ("multiplierInstanceTypes" in patch) {
       if (!Array.isArray(patch.multiplierInstanceTypes) ||
@@ -853,12 +1032,24 @@ const applyInstanceSettingsPatch = (
         throw new Error("multiplierInstanceTypes must be a string array.");
       }
       const names = new Set(prospective.cooldownInstanceTypes.map(({ name }) => name));
-      if ((patch.multiplierInstanceTypes as string[]).some((name) => !names.has(name))) {
+      if (
+        new Set(patch.multiplierInstanceTypes).size !==
+          patch.multiplierInstanceTypes.length ||
+        (patch.multiplierInstanceTypes as string[]).some((name) =>
+          !name.trim() || !names.has(name)
+        )
+      ) {
         throw new Error("Every multiplier type must be configured.");
       }
       prospective.multiplierInstanceTypes =
         patch.multiplierInstanceTypes as string[];
     }
+  }
+  const configuredNames = new Set(
+    prospective.cooldownInstanceTypes.map(({ name }) => name),
+  );
+  if (prospective.multiplierInstanceTypes.some((name) => !configuredNames.has(name))) {
+    throw new Error("Every multiplier type must be configured.");
   }
 };
 
@@ -901,7 +1092,10 @@ const publishNewScheduleChannels = async (
   current: GuildSettings,
   prospective: GuildSettings,
 ): Promise<void> => {
-  if (prospective.guildScheduleSource !== current.guildScheduleSource) {
+  if (
+    JSON.stringify(prospective.guildScheduleSource) !==
+      JSON.stringify(current.guildScheduleSource)
+  ) {
     const updatedSource = prospective.guildScheduleSource;
     const previousScheduleChannels = new Set(
       current.guildScheduleSource.scheduleTextChannelIds,
@@ -937,19 +1131,39 @@ export const executeGuildSettingsOperation = async (
   client: Client,
   operation: BotOperationRequest,
 ): Promise<unknown> => {
-  if (!isActorAdministrator(operation.actor)) {
+  assertOperationGuildAllowed(operation);
+  const guild = await client.guilds.fetch(operation.guildId);
+  const member = await guild.members.fetch(operation.actor.userId);
+  if (
+    member.id !== guild.ownerId &&
+    !member.permissions.has(PermissionFlagsBits.Administrator)
+  ) {
     const error = new Error("Administrator permission is required.");
     Object.assign(error, { code: "FORBIDDEN" });
     throw error;
   }
   const patch = asRecord(operation.payload);
-  const guild = await client.guilds.fetch(operation.guildId);
   const current = await getGuildSettings(operation.guildId);
   if (!current) throw new Error("Guild settings are not initialized.");
   const prospective = structuredClone(current);
   await applyPayoutChannelPatch(guild, patch, prospective);
   await applyGuildSchedulePatch(guild, patch, current, prospective);
   applyInstanceSettingsPatch(patch, prospective);
+  const previousScheduleChannels = new Set(
+    current.guildScheduleSource.scheduleTextChannelIds,
+  );
+  for (const channelId of prospective.guildScheduleSource.scheduleTextChannelIds) {
+    if (previousScheduleChannels.has(channelId)) continue;
+    const channel = await guild.channels.fetch(channelId);
+    if (!channel?.isTextBased()) {
+      throw new Error(`Invalid text channel ${channelId}.`);
+    }
+    await assertMemberCanWriteChannel(
+      guild,
+      operation.actor.userId,
+      channel as TextBasedChannel,
+    );
+  }
   await persistGuildSettingsPatch(operation, patch, prospective);
   await publishNewScheduleChannels(guild, operation, current, prospective);
   return { guildId: operation.guildId, updated: Object.keys(patch) };

@@ -1,4 +1,5 @@
 import request from "supertest";
+import type { Client } from "discord.js";
 import { createInternalBotApi } from "./app.js";
 
 describe("internal bot operation boundary", () => {
@@ -32,6 +33,30 @@ describe("internal bot operation boundary", () => {
         },
       })
       .expect(503, { error: "BOT_MUTATIONS_DISABLED" });
+  });
+
+  it("returns 503 while the Discord gateway client is not ready", async () => {
+    const notReady = {
+      isReady: () => false,
+    } as unknown as Client;
+    const readyAwareApp = createInternalBotApi("private-token", notReady);
+    await request(readyAwareApp)
+      .post("/internal/operations")
+      .set("authorization", "Bearer private-token")
+      .send({
+        operationId: "operation-ready-1",
+        type: "guild-settings",
+        guildId: "guild-1",
+        actor: {
+          userId: "user-1",
+          username: "alice",
+          displayName: "Alice",
+          avatarUrl: null,
+          owner: true,
+          permissions: "8",
+        },
+      })
+      .expect(503, { error: "BOT_NOT_READY" });
   });
 });
 

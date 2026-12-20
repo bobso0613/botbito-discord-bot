@@ -18,6 +18,7 @@ import { logger } from "../utils/logger.js";
 import { createWebApi } from "./app.js";
 import { createDiscordOAuthClient } from "./oauth.js";
 import { createBotOperationClient } from "./bot-operation-client.js";
+import { FileSessionStore } from "./file-session-store.js";
 
 const workingDirectory = process.cwd();
 const lifecycleEvent = process.env.npm_lifecycle_event;
@@ -62,10 +63,15 @@ const readJoinedGuildIds = async (token: string): Promise<string[]> => {
   return guildIds;
 };
 
+const discordToken = required("DISCORD_TOKEN");
 const app = createWebApi({
   sessionSecret,
   secureCookies: process.env.NODE_ENV === "production",
   appOrigin: process.env.WEB_APP_ORIGIN,
+  sessionStore: new FileSessionStore(
+    path.join(workingDirectory, "private", "web-sessions"),
+    sessionSecret,
+  ),
   dependencies: {
     botOperations: createBotOperationClient(
       process.env.BOT_INTERNAL_URL ?? "http://127.0.0.1:3211",
@@ -76,7 +82,8 @@ const app = createWebApi({
       clientSecret: required("DISCORD_CLIENT_SECRET"),
       redirectUri: required("DISCORD_OAUTH_REDIRECT_URI"),
     }),
-    knownGuildIds: await readJoinedGuildIds(required("DISCORD_TOKEN")),
+    knownGuildIds: await readJoinedGuildIds(discordToken),
+    readKnownGuildIds: () => readJoinedGuildIds(discordToken),
     payoutGuildIds: [...PAYOUT_GUILD_IDS],
     signupGuildIds: [...SIGNUP_GUILD_IDS],
     readGuildSettings: getGuildSettings,

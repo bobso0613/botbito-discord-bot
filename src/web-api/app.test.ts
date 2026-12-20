@@ -16,6 +16,7 @@ const guildMembership = {
 const user = {
   id: "user-1",
   username: "alice",
+  tag: "alice#0001",
   globalName: "Alice",
   avatarUrl: null,
 };
@@ -81,6 +82,7 @@ const setup = (membership = guildMembership) => {
       .mockResolvedValue({
         run: {
           threadId: "thread-1",
+          signupChannelId: "channel-1",
           contents: ["private roster"],
           participantUserIds: ["secret-user"],
         },
@@ -133,6 +135,13 @@ const setup = (membership = guildMembership) => {
       get: jest
         .fn<WebApiDependencies["botOperations"]["get"]>()
         .mockResolvedValue(null),
+      getAccessibleSignupChannels: jest
+        .fn<
+          WebApiDependencies["botOperations"]["getAccessibleSignupChannels"]
+        >()
+        .mockImplementation(async (_guildId, _userId, channelIds) => [
+          ...channelIds,
+        ]),
     },
   };
   return {
@@ -227,7 +236,7 @@ describe("web API", () => {
       .expect(200);
     expect(dependencies.readPayoutDetails).toHaveBeenCalledWith(
       "guild-1",
-      "alice",
+      "alice#0001",
     );
   });
 
@@ -296,6 +305,59 @@ describe("web API", () => {
         actor: expect.objectContaining({ userId: "user-1" }),
       }),
     );
+  });
+
+  it("filters signup sheets and exports from inaccessible channels", async () => {
+    const { app, dependencies } = setup();
+    (
+      dependencies.botOperations
+        .getAccessibleSignupChannels as jest.MockedFunction<
+        WebApiDependencies["botOperations"]["getAccessibleSignupChannels"]
+      >
+    ).mockResolvedValue([]);
+    const agent = await login(app);
+    await agent
+      .get("/api/guilds/guild-1/signup-sheets")
+      .expect(200, []);
+    await agent
+      .get("/api/guilds/guild-1/signup-sheets/channel-1")
+      .expect(404, { error: "SIGNUP_SHEET_NOT_FOUND" });
+    await agent
+      .get("/api/guilds/guild-1/exports")
+      .expect(200, []);
+    const dashboard = await agent
+      .get("/api/guilds/guild-1/dashboard")
+      .expect(200);
+    expect(dashboard.body.signups).toEqual([]);
+    expect(dashboard.body.exports).toEqual([]);
+  });
+
+  it("rejects payout routes outside configured payout guilds", async () => {
+    const { dependencies } = setup();
+    dependencies.payoutGuildIds = [];
+    const scoped = createWebApi({
+      sessionSecret: "a-session-secret-with-at-least-32-characters",
+      secureCookies: false,
+      dependencies,
+    });
+    const agent = await login(scoped);
+    await agent
+      .get("/api/guilds/guild-1/payout/details")
+      .expect(403, { error: "PAYOUT_GUILD_FORBIDDEN" });
+    await agent
+      .post("/api/guilds/guild-1/payouts/releases")
+      .send({ userId: "user-2", channelId: "channel-1", amount: 10 })
+      .expect(403, { error: "PAYOUT_GUILD_FORBIDDEN" });
+  });
+
+  it("rejects non-positive payout release amounts at the web boundary", async () => {
+    const { app, dependencies } = setup();
+    const agent = await login(app);
+    await agent
+      .post("/api/guilds/guild-1/payouts/releases")
+      .send({ userId: "user-2", channelId: "channel-1", amount: -1 })
+      .expect(400, { error: "INVALID_OPERATION" });
+    expect(dependencies.botOperations.submit).not.toHaveBeenCalled();
   });
 
   it("delegates action-specific authorization to the bot boundary", async () => {

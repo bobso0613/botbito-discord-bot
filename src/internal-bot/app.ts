@@ -1,6 +1,14 @@
 import express, { type Request, type Response } from "express";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import helmet from "helmet";
 import type { Client } from "discord.js";
@@ -8,6 +16,7 @@ import { logger } from "../utils/logger.js";
 import {
   executeGuildSettingsOperation,
   executeSignupOperation,
+  filterAccessibleSignupSheetChannels,
   validateBotOperationActor,
 } from "./operation.service.js";
 import {
@@ -158,6 +167,8 @@ export const createInternalBotApi = (token: string, client?: Client) => {
   const operations = new Map<string, Promise<BotOperationRecord>>();
   const completed = new Map<string, BotOperationRecord>();
   const fingerprints = new Map<string, string>();
+  const maximumMemoryOperations = 1_000;
+  const operationRetentionMs = 30 * 24 * 60 * 60 * 1_000;
   const operationFile = (operationId: string): string =>
     resolve(
       process.cwd(),
@@ -186,6 +197,35 @@ export const createInternalBotApi = (token: string, client?: Client) => {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
     }
+  };
+  const remember = <T>(map: Map<string, T>, key: string, value: T): void => {
+    map.delete(key);
+    map.set(key, value);
+    if (map.size > maximumMemoryOperations) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+  };
+  const pruneOperations = async (): Promise<void> => {
+    const directory = resolve(process.cwd(), "private", "web-operations");
+    let entries;
+    try {
+      entries = await readdir(directory, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+    const cutoff = Date.now() - operationRetentionMs;
+    await Promise.all(
+      entries
+        .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+        .map(async (entry) => {
+          const file = resolve(directory, entry.name);
+          if ((await stat(file)).mtimeMs <= cutoff) {
+            await rm(file, { force: true });
+          }
+        }),
+    );
   };
   const sendConflict = (response: Response, operationId: string): void => {
     response.status(409).json({
@@ -233,6 +273,47 @@ export const createInternalBotApi = (token: string, client?: Client) => {
     }
     next();
   });
+  app.post("/internal/channel-access", async (request, response) => {
+    if (!validBearerToken(request, token)) {
+      response.status(401).json({ error: "INVALID_INTERNAL_TOKEN" });
+      return;
+    }
+    if (!client) {
+      response.status(503).json({ error: "BOT_MUTATIONS_DISABLED" });
+      return;
+    }
+    if (!client.isReady()) {
+      response.status(503).json({ error: "BOT_NOT_READY" });
+      return;
+    }
+    const body = request.body as Record<string, unknown> | null;
+    if (
+      !body ||
+      typeof body.guildId !== "string" ||
+      typeof body.userId !== "string" ||
+      !Array.isArray(body.channelIds) ||
+      body.channelIds.length > 200 ||
+      body.channelIds.some((channelId) => typeof channelId !== "string")
+    ) {
+      response.status(400).json({ error: "INVALID_CHANNEL_ACCESS_REQUEST" });
+      return;
+    }
+    try {
+      const channelIds = await filterAccessibleSignupSheetChannels(
+        client,
+        body.guildId,
+        body.userId,
+        body.channelIds,
+      );
+      response.json({ channelIds });
+    } catch (error) {
+      if ((error as { code?: string })?.code === "FORBIDDEN") {
+        response.status(403).json({ error: "CHANNEL_ACCESS_FORBIDDEN" });
+        return;
+      }
+      throw error;
+    }
+  });
   app.post("/internal/operations", async (request, response) => {
     if (!isOperationRequest(request.body)) {
       response.status(400).json({ error: "INVALID_OPERATION" });
@@ -240,6 +321,10 @@ export const createInternalBotApi = (token: string, client?: Client) => {
     }
     if (!client) {
       response.status(503).json({ error: "BOT_MUTATIONS_DISABLED" });
+      return;
+    }
+    if (!client.isReady()) {
+      response.status(503).json({ error: "BOT_NOT_READY" });
       return;
     }
     const operation = request.body;
@@ -251,7 +336,7 @@ export const createInternalBotApi = (token: string, client?: Client) => {
       sendConflict(response, operation.operationId);
       return;
     }
-    fingerprints.set(operation.operationId, fingerprint);
+    remember(fingerprints, operation.operationId, fingerprint);
     const stored = await readOperation(operation.operationId);
     if (stored) {
       sendStoredOperation(
@@ -300,11 +385,14 @@ export const createInternalBotApi = (token: string, client?: Client) => {
       } catch (error) {
         result = failedOperationRecord(operation, error);
       }
-      completed.set(operation.operationId, result);
+      remember(completed, operation.operationId, result);
       await storeOperation(operation.operationId, {
         fingerprint,
         status: result.status,
         record: result,
+      });
+      void pruneOperations().catch((error) => {
+        logger.warn("Could not prune completed web operations:", error);
       });
       const command = getWebCommandName(operation);
       const status = result.status === "succeeded" ? "success" : "fail";

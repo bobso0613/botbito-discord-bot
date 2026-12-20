@@ -4,7 +4,11 @@ import {
   type ChatInputCommandInteraction,
   type Client,
 } from "discord.js";
-import { DISCORD_SETTINGS } from "../config/discord-settings.js";
+import {
+  DISCORD_SETTINGS,
+  PAYOUT_GUILD_IDS,
+  SIGNUP_GUILD_IDS,
+} from "../config/discord-settings.js";
 import { logger } from "../utils/logger.js";
 import { ORGANIZER_EXPORT_ERROR } from "../constants/signup.js";
 import {
@@ -121,6 +125,10 @@ export const executeSignupExportOperation = async (
   client: Client,
   operation: BotOperationRequest,
 ): Promise<unknown> => {
+  if (!SIGNUP_GUILD_IDS.includes(operation.guildId)) {
+    throw new Error("Signup operations are not enabled for this guild.");
+  }
+  await getInteractionContext(client, operation);
   const { sheet, forum } = await getExportContext(client, operation);
   const { parts, split } = exportParts(sheet, record(operation.payload));
   const created: string[] = [];
@@ -260,6 +268,9 @@ export const executeExportActionOperation = async (
   client: Client,
   operation: BotOperationRequest,
 ): Promise<unknown> => {
+  if (!PAYOUT_GUILD_IDS.includes(operation.guildId)) {
+    throw new Error("Payout operations are not enabled for this guild.");
+  }
   if (!operation.threadId || !operation.action) throw new Error("threadId and action are required.");
   const { interaction } = await getInteractionContext(client, operation);
   return executeExportThreadAction(interaction, operation);
@@ -269,6 +280,9 @@ export const executePayoutReleaseOperation = async (
   client: Client,
   operation: BotOperationRequest,
 ): Promise<unknown> => {
+  if (!PAYOUT_GUILD_IDS.includes(operation.guildId)) {
+    throw new Error("Payout operations are not enabled for this guild.");
+  }
   if (operation.actor.userId !== DISCORD_SETTINGS.payoutToPingId) {
     throw new Error("Only the configured payout contact can release shares.");
   }
@@ -278,17 +292,17 @@ export const executePayoutReleaseOperation = async (
   const amount = payload.amount;
   if (
     amount !== "all" &&
-    (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount === 0)
+    (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0)
   ) {
-    throw new Error("Amount must be a nonzero whole number or 'all'.");
+    throw new Error("Amount must be a positive whole number or 'all'.");
   }
+  const { interaction } = await getInteractionContext(client, operation);
   const user = await client.users.fetch(userId);
   const result = await releasePayoutShares(
     operation.guildId,
     user.tag,
     amount as number | "all",
   );
-  const { interaction } = await getInteractionContext(client, operation);
   const released = new Intl.NumberFormat("en-US").format(Math.trunc(result.released));
   const content =
     `**${escapeMarkdown(operation.actor.displayName)}** released shares for ` +

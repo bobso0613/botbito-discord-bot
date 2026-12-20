@@ -41,6 +41,7 @@ import type {
 export interface WebApiDependencies {
   oauth: DiscordOAuthClient;
   knownGuildIds: readonly string[];
+  readKnownGuildIds?(): Promise<readonly string[]>;
   payoutGuildIds?: readonly string[];
   signupGuildIds?: readonly string[];
   readGuildSettings(guildId: string): Promise<GuildSettings | null>;
@@ -66,6 +67,7 @@ export interface WebApiOptions {
   secureCookies: boolean;
   appOrigin?: string;
   dependencies: WebApiDependencies;
+  sessionStore?: session.Store;
 }
 
 type AuthenticatedRequest = Request & {
@@ -109,10 +111,74 @@ const getHttpLogStatus = (statusCode: number): string => {
   return "success";
 };
 
+const cacheReader = <T,>(
+  reader: () => Promise<T>,
+  key: string,
+  values: Map<string, { expiresAt: number; value: Promise<T> }>,
+): Promise<T> => {
+  const cached = values.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+  const value = reader();
+  values.set(key, { expiresAt: Date.now() + 30_000, value });
+  void value.catch(() => values.delete(key));
+  return value;
+};
+
 /** Builds the dashboard API; no route in this module writes bot-owned JSON. */
 export const createWebApi = (options: WebApiOptions) => {
   const app = express();
   const knownGuildIds = new Set(options.dependencies.knownGuildIds);
+  let knownGuildsCheckedAt = 0;
+  const summaryCache = new Map<
+    string,
+    { expiresAt: number; value: Promise<PayoutSummary> }
+  >();
+  const statsCache = new Map<
+    string,
+    {
+      expiresAt: number;
+      value: Promise<{ personal: PayoutStats; guild: PayoutStats }>;
+    }
+  >();
+  const refreshKnownGuildIds = async (): Promise<void> => {
+    if (
+      !options.dependencies.readKnownGuildIds ||
+      Date.now() - knownGuildsCheckedAt < 60_000
+    ) {
+      return;
+    }
+    let refreshed: readonly string[];
+    try {
+      refreshed = await options.dependencies.readKnownGuildIds();
+    } catch (error) {
+      knownGuildsCheckedAt = Date.now();
+      logger.warn("Could not refresh bot guild membership:", error);
+      return;
+    }
+    knownGuildIds.clear();
+    for (const guildId of refreshed) knownGuildIds.add(guildId);
+    knownGuildsCheckedAt = Date.now();
+  };
+  const readPayoutSummary = (
+    guildId: string,
+    amount?: "shareReady" | "pending" | "distributed",
+  ): Promise<PayoutSummary> =>
+    cacheReader(
+      () => options.dependencies.readPayoutSummary(guildId, amount),
+      `${guildId}:${amount ?? "default"}`,
+      summaryCache,
+    );
+  const readPayoutStats = (
+    guildId: string,
+    discordTag: string,
+  ): Promise<{ personal: PayoutStats; guild: PayoutStats } | null> => {
+    if (!options.dependencies.readPayoutStats) return Promise.resolve(null);
+    return cacheReader(
+      () => options.dependencies.readPayoutStats!(guildId, discordTag),
+      `${guildId}:${discordTag.toLowerCase()}`,
+      statsCache,
+    );
+  };
   const payoutGuildIds = new Set(
     options.dependencies.payoutGuildIds ?? DISCORD_SETTINGS.payoutGuildIds,
   );
@@ -169,6 +235,7 @@ export const createWebApi = (options: WebApiOptions) => {
         sameSite: "lax",
         maxAge: 7 * 24 * 60 * 60 * 1000,
       },
+      store: options.sessionStore,
     }),
   );
   app.use(express.json({ limit: "16kb" }));
@@ -266,6 +333,7 @@ export const createWebApi = (options: WebApiOptions) => {
           return;
         }
       }
+      await refreshKnownGuildIds();
       next();
     },
   );
@@ -339,6 +407,36 @@ export const createWebApi = (options: WebApiOptions) => {
       permissions: membership.permissions,
     };
   };
+  const requirePayoutGuild = (response: Response, guildId: string): boolean => {
+    if (payoutGuildIds.has(guildId)) return true;
+    response.status(403).json({ error: "PAYOUT_GUILD_FORBIDDEN" });
+    return false;
+  };
+  const requireSignupGuild = (response: Response, guildId: string): boolean => {
+    if (signupGuildIds.has(guildId)) return true;
+    response.status(403).json({ error: "SIGNUP_GUILD_FORBIDDEN" });
+    return false;
+  };
+  const readAccessibleSheets = async (
+    guildId: string,
+    userId: string,
+  ): Promise<Record<string, SignupSheet>> => {
+    const sheets = await options.dependencies.readSignupSheets(guildId);
+    const channelIds = Object.keys(sheets);
+    const accessible = new Set<string>();
+    for (let offset = 0; offset < channelIds.length; offset += 200) {
+      const permitted =
+        await options.dependencies.botOperations.getAccessibleSignupChannels(
+          guildId,
+          userId,
+          channelIds.slice(offset, offset + 200),
+        );
+      for (const channelId of permitted) accessible.add(channelId);
+    }
+    return Object.fromEntries(
+      Object.entries(sheets).filter(([channelId]) => accessible.has(channelId)),
+    );
+  };
   const mutationResponse = (
     response: Response,
     result: BotOperationRecord,
@@ -380,19 +478,21 @@ export const createWebApi = (options: WebApiOptions) => {
       const [settings, sheets, exports, pending, shareReady, distributed, stats] =
         await Promise.all([
           options.dependencies.readGuildSettings(guildId),
-          options.dependencies.readSignupSheets(guildId),
+          signupGuildIds.has(guildId)
+            ? readAccessibleSheets(guildId, user.id)
+            : Promise.resolve<Record<string, SignupSheet>>({}),
           options.dependencies.readSignupExports(guildId),
           payoutEnabled
-            ? options.dependencies.readPayoutSummary(guildId, "pending")
+            ? readPayoutSummary(guildId, "pending")
             : Promise.resolve(emptySummary("pending")),
           payoutEnabled
-            ? options.dependencies.readPayoutSummary(guildId, "shareReady")
+            ? readPayoutSummary(guildId, "shareReady")
             : Promise.resolve(emptySummary("shareReady")),
           payoutEnabled
-            ? options.dependencies.readPayoutSummary(guildId, "distributed")
+            ? readPayoutSummary(guildId, "distributed")
             : Promise.resolve(emptySummary("distributed")),
           payoutEnabled && options.dependencies.readPayoutStats
-            ? options.dependencies.readPayoutStats(guildId, user.username)
+            ? readPayoutStats(guildId, user.tag ?? user.username)
             : Promise.resolve(null),
         ]);
       if (!settings) {
@@ -452,7 +552,7 @@ export const createWebApi = (options: WebApiOptions) => {
             members.find(
               (member) =>
                 member.discordTag.replace(/^@/, "").toLowerCase() ===
-                user.username.toLowerCase(),
+                (user.tag ?? user.username).replace(/^@/, "").toLowerCase(),
             ) ?? null,
           members,
           totalPending: pending.total,
@@ -480,18 +580,24 @@ export const createWebApi = (options: WebApiOptions) => {
           notes: sheet.notes,
           updatedAt: getSignupSheetRevision(sheet),
         })),
-        exports: Object.entries(exports).map(([id, entry]) => ({
-          id,
-          threadId: entry.threadId,
-          organizerName: entry.organizerName ?? null,
-          signupChannelId: entry.signupChannelId ?? null,
-          participantCount:
-            entry.participantUserIds?.length ??
-            entry.sheetsSync?.userIds.length ??
-            0,
-          status: getExportStatus(entry),
-          finalizationStatus: entry.shareFinalization?.status ?? null,
-        })),
+        exports: Object.entries(exports)
+          .filter(
+            ([, entry]) =>
+              entry.signupChannelId !== undefined &&
+              entry.signupChannelId in sheets,
+          )
+          .map(([id, entry]) => ({
+            id,
+            threadId: entry.threadId,
+            organizerName: entry.organizerName ?? null,
+            signupChannelId: entry.signupChannelId ?? null,
+            participantCount:
+              entry.participantUserIds?.length ??
+              entry.sheetsSync?.userIds.length ??
+              0,
+            status: getExportStatus(entry),
+            finalizationStatus: entry.shareFinalization?.status ?? null,
+          })),
         stats: {
           personal: stats?.personal.categories ?? [],
           guild: stats?.guild.categories ?? [],
@@ -512,6 +618,14 @@ export const createWebApi = (options: WebApiOptions) => {
   app.post(
     "/api/guilds/:guildId/signup-sheets/:channelId/actions",
     asyncRoute(async (request, response) => {
+      if (
+        !requireSignupGuild(
+          response,
+          request.params.guildId! as string,
+        )
+      ) {
+        return;
+      }
       const body = request.body as Record<string, unknown>;
       if (!body || typeof body.action !== "string") {
         response.status(400).json({ error: "INVALID_OPERATION" });
@@ -533,6 +647,14 @@ export const createWebApi = (options: WebApiOptions) => {
   app.post(
     "/api/guilds/:guildId/exports",
     asyncRoute(async (request, response) => {
+      if (
+        !requireSignupGuild(
+          response,
+          request.params.guildId! as string,
+        )
+      ) {
+        return;
+      }
       const body = request.body as Record<string, unknown>;
       if (typeof body.action !== "string" || typeof body.signupChannelId !== "string") {
         response.status(400).json({ error: "INVALID_OPERATION" });
@@ -550,6 +672,14 @@ export const createWebApi = (options: WebApiOptions) => {
   app.post(
     "/api/guilds/:guildId/exports/:threadId/actions",
     asyncRoute(async (request, response) => {
+      if (
+        !requirePayoutGuild(
+          response,
+          request.params.guildId! as string,
+        )
+      ) {
+        return;
+      }
       const body = request.body as Record<string, unknown>;
       if (typeof body.action !== "string") {
         response.status(400).json({ error: "INVALID_OPERATION" });
@@ -567,11 +697,22 @@ export const createWebApi = (options: WebApiOptions) => {
   app.post(
     "/api/guilds/:guildId/payouts/releases",
     asyncRoute(async (request, response) => {
+      if (
+        !requirePayoutGuild(
+          response,
+          request.params.guildId! as string,
+        )
+      ) {
+        return;
+      }
       const body = request.body as Record<string, unknown>;
       if (
         typeof body.userId !== "string" ||
         typeof body.channelId !== "string" ||
-        (typeof body.amount !== "number" && body.amount !== "all")
+        (body.amount !== "all" &&
+          (typeof body.amount !== "number" ||
+            !Number.isSafeInteger(body.amount) ||
+            body.amount <= 0))
       ) {
         response.status(400).json({ error: "INVALID_OPERATION" });
         return;
@@ -641,8 +782,11 @@ export const createWebApi = (options: WebApiOptions) => {
   app.get(
     "/api/guilds/:guildId/signup-sheets",
     asyncRoute(async (request, response) => {
-      const sheets = await options.dependencies.readSignupSheets(
-        request.params.guildId! as string,
+      const guildId = request.params.guildId! as string;
+      if (!requireSignupGuild(response, guildId)) return;
+      const sheets = await readAccessibleSheets(
+        guildId,
+        (request as AuthenticatedRequest).session.user.id,
       );
       response.json(Object.values(sheets).map(toSignupSheetDto));
     }),
@@ -651,8 +795,11 @@ export const createWebApi = (options: WebApiOptions) => {
   app.get(
     "/api/guilds/:guildId/signup-sheets/:channelId",
     asyncRoute(async (request, response) => {
-      const sheets = await options.dependencies.readSignupSheets(
-        request.params.guildId! as string,
+      const guildId = request.params.guildId! as string;
+      if (!requireSignupGuild(response, guildId)) return;
+      const sheets = await readAccessibleSheets(
+        guildId,
+        (request as AuthenticatedRequest).session.user.id,
       );
       const sheet = sheets[request.params.channelId! as string];
       if (!sheet) {
@@ -666,10 +813,21 @@ export const createWebApi = (options: WebApiOptions) => {
   app.get(
     "/api/guilds/:guildId/exports",
     asyncRoute(async (request, response) => {
+      const guildId = request.params.guildId! as string;
+      if (!requirePayoutGuild(response, guildId)) return;
+      const sheets = await readAccessibleSheets(
+        guildId,
+        (request as AuthenticatedRequest).session.user.id,
+      );
+      const exports = await options.dependencies.readSignupExports(guildId);
       response.json(
         toExportMetadataDto(
-          await options.dependencies.readSignupExports(
-            request.params.guildId! as string,
+          Object.fromEntries(
+            Object.entries(exports).filter(
+              ([, entry]) =>
+                entry.signupChannelId !== undefined &&
+                entry.signupChannelId in sheets,
+            ),
           ),
         ),
       );
@@ -679,11 +837,13 @@ export const createWebApi = (options: WebApiOptions) => {
   app.get(
     "/api/guilds/:guildId/payout/details",
     asyncRoute(async (request, response) => {
+      const guildId = request.params.guildId! as string;
+      if (!requirePayoutGuild(response, guildId)) return;
       const user = (request as AuthenticatedRequest).session.user;
       response.json(
         await options.dependencies.readPayoutDetails(
-          request.params.guildId! as string,
-          user.username,
+          guildId,
+          user.tag ?? user.username,
         ),
       );
     }),
@@ -692,6 +852,8 @@ export const createWebApi = (options: WebApiOptions) => {
   app.get(
     "/api/guilds/:guildId/payout/summary",
     asyncRoute(async (request, response) => {
+      const guildId = request.params.guildId! as string;
+      if (!requirePayoutGuild(response, guildId)) return;
       const amount =
         request.query.amount ?? "shareReady";
       if (
@@ -703,8 +865,8 @@ export const createWebApi = (options: WebApiOptions) => {
         return;
       }
       response.json(
-        await options.dependencies.readPayoutSummary(
-          request.params.guildId! as string,
+        await readPayoutSummary(
+          guildId,
           amount,
         ),
       );
@@ -713,7 +875,7 @@ export const createWebApi = (options: WebApiOptions) => {
 
   app.use(
     (error: unknown, _request: Request, response: Response, _next: NextFunction) => {
-    console.error("Web API request failed:", error);
+    logger.error("Web API request failed:", error);
     if (
       error instanceof BotOperationUnavailableError ||
       (error as { code?: string })?.code ===

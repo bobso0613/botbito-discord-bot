@@ -73,6 +73,7 @@ export const createDiscordOAuthClient = (
     const user = await requestJson<{
       id: string;
       username: string;
+      discriminator?: string;
       global_name?: string | null;
       avatar?: string | null;
     }>(`${DISCORD_API_ORIGIN}/users/@me`, {
@@ -81,6 +82,10 @@ export const createDiscordOAuthClient = (
     return {
       id: user.id,
       username: user.username,
+      tag:
+        user.discriminator && user.discriminator !== "0"
+          ? `${user.username}#${user.discriminator}`
+          : user.username,
       globalName: user.global_name ?? null,
       avatarUrl: user.avatar
         ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png`

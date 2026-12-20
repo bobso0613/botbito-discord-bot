@@ -3,6 +3,7 @@ import "express-session";
 export interface DashboardUser {
   id: string;
   username: string;
+  tag?: string;
   globalName: string | null;
   avatarUrl: string | null;
 }
