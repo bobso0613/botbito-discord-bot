@@ -467,62 +467,75 @@ describe("operation service authorization and validation", () => {
     expect(mutateSignupSheet).not.toHaveBeenCalled();
   });
 
-  it("updates own occupied slots without opening a Discord add confirmation", async () => {
-    const occupied = structuredClone(sheet);
-    occupied.slots[0]!.signupUserId = "actor";
-    occupied.slots[0]!.signupDisplayName = "Actor";
-    getSignupSheet.mockResolvedValue(occupied);
-    resolveAddTarget.mockResolvedValue({
-      id: "actor",
-      displayName: "A*ctor",
-    });
-    const channel = makeChannel("channel-visible");
-    publishToChannel.mockResolvedValue({
-      id: "sheet-message",
-      channel,
-    } as never);
-    const { client } = makeClient([channel]);
-    let saved: SignupSheet | undefined;
-    mutateSignupSheet.mockImplementation(
-      async (_guildId, _channelId, mutate) => {
-        const next = structuredClone(occupied);
-        const error = mutate(next);
-        saved = next;
-        return { sheet: next, error };
-      },
-    );
-
-    await executeSignupOperation(
-      client as never,
-      operation({
-        payload: { input: "1,2", char: "BR82", tbc: true },
-      }),
-    );
-
-    expect(saved?.slots[0]).toMatchObject({
-      signupUserId: "actor",
-      charNote: "BR82",
-      isTbc: true,
-    });
-    expect(saved?.slots[1]).toMatchObject({
-      signupUserId: "actor",
-      charNote: "BR82",
-      isTbc: true,
-    });
-    expect(executeAdd).not.toHaveBeenCalled();
-  });
-
-  it.each(["1 4", "1 2Fast", "1target"])(
-    "guards occupied slots with unusual add input %p",
-    async (input) => {
+  it.each([
+    ["own occupied plus open", false],
+    ["all occupied by target", true],
+  ])(
+    "updates %s slots without opening a Discord add confirmation",
+    async (_description, secondOccupied) => {
       const occupied = structuredClone(sheet);
-      occupied.slots[0]!.signupUserId = "existing";
-      occupied.slots[0]!.signupDisplayName = "Existing";
+      occupied.slots[0]!.signupUserId = "actor";
+      occupied.slots[0]!.signupDisplayName = "Actor";
+      if (secondOccupied) {
+        occupied.slots[1]!.signupUserId = "actor";
+        occupied.slots[1]!.signupDisplayName = "Actor";
+      }
       getSignupSheet.mockResolvedValue(occupied);
       resolveAddTarget.mockResolvedValue({
-        id: "target",
-        displayName: "Target",
+        id: "actor",
+        displayName: "A*ctor",
       });
+      const channel = makeChannel("channel-visible");
+      publishToChannel.mockResolvedValue({
+        id: "sheet-message",
+        channel,
+      } as never);
+      const { client } = makeClient([channel]);
+      let saved: SignupSheet | undefined;
+      mutateSignupSheet.mockImplementation(
+        async (_guildId, _channelId, mutate) => {
+          const next = structuredClone(occupied);
+          const error = mutate(next);
+          saved = next;
+          return { sheet: next, error };
+        },
+      );
+
+      await executeSignupOperation(
+        client as never,
+        operation({
+          payload: { input: "1,2", char: "BR82", tbc: true },
+        }),
+      );
+
+      expect(saved?.slots[0]).toMatchObject({
+        signupUserId: "actor",
+        charNote: "BR82",
+        isTbc: true,
+      });
+      expect(saved?.slots[1]).toMatchObject({
+        signupUserId: "actor",
+        charNote: "BR82",
+        isTbc: true,
+      });
+      expect(executeAdd).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["1 4", false],
+    ["1 4", true],
+    ["1 2Fast", false],
+    ["1 2Fast", true],
+  ])(
+    "rejects whitespace-separated slot numbers %p (occupied: %p)",
+    async (input, occupied) => {
+      const current = structuredClone(sheet);
+      if (occupied) {
+        current.slots[0]!.signupUserId = "existing";
+        current.slots[0]!.signupDisplayName = "Existing";
+      }
+      getSignupSheet.mockResolvedValue(current);
       const { client } = makeClient([makeChannel("channel-visible")]);
 
       await expect(
@@ -530,12 +543,33 @@ describe("operation service authorization and validation", () => {
           client as never,
           operation({ payload: { input } }),
         ),
-      ).rejects.toThrow(
-        "An occupied slot needs explicit replacement confirmation.",
-      );
+      ).rejects.toThrow("Separate slot numbers with commas.");
+      expect(resolveAddTarget).not.toHaveBeenCalled();
       expect(executeAdd).not.toHaveBeenCalled();
     },
   );
+
+  it("guards a no-space member name on an occupied slot", async () => {
+    const occupied = structuredClone(sheet);
+    occupied.slots[0]!.signupUserId = "existing";
+    occupied.slots[0]!.signupDisplayName = "Existing";
+    getSignupSheet.mockResolvedValue(occupied);
+    resolveAddTarget.mockResolvedValue({
+      id: "target",
+      displayName: "Target",
+    });
+    const { client } = makeClient([makeChannel("channel-visible")]);
+
+    await expect(
+      executeSignupOperation(
+        client as never,
+        operation({ payload: { input: "1target" } }),
+      ),
+    ).rejects.toThrow(
+      "An occupied slot needs explicit replacement confirmation.",
+    );
+    expect(executeAdd).not.toHaveBeenCalled();
+  });
 
   it("leaves trailing-comma add input to the standard validator", async () => {
     const occupied = structuredClone(sheet);

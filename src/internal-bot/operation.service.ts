@@ -491,6 +491,9 @@ const parseWebOccupiedAdd = (
   if (!positionMatch?.[0]) return null;
   const position = positionMatch[0];
   const remainder = input.slice(position.length);
+  if (/^\s+\d/.test(remainder)) {
+    throw new OperationConflictError("Separate slot numbers with commas.");
+  }
   if (remainder.startsWith(",")) return null;
   const parts = position.split(",").map((part) => part.trim());
   const numbers = parts.map(Number);

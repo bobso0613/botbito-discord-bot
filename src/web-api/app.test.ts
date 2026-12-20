@@ -204,13 +204,17 @@ describe("web API", () => {
     >;
     const resolveGuilds: Array<(value: (typeof guildMembership)[]) => void> =
       [];
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
     getGuilds.mockClear();
-    getGuilds.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolveGuilds.push(resolve);
-        }),
-    );
+    getGuilds.mockImplementation(() => {
+      markStarted();
+      return new Promise((resolve) => {
+        resolveGuilds.push(resolve);
+      });
+    });
     const now = Date.now();
     const dateSpy = jest.spyOn(Date, "now").mockReturnValue(now + 61_000);
 
@@ -223,7 +227,8 @@ describe("web API", () => {
         agent.get("/api/guilds/guild-1/dashboard/stats").expect(200),
         agent.get("/api/guilds/guild-1/dashboard/settings").expect(200),
       ]);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await started;
+      await new Promise<void>((resolve) => setImmediate(resolve));
       expect(getGuilds).toHaveBeenCalledTimes(1);
       resolveGuilds.forEach((resolve) => resolve([guildMembership]));
       await responses;

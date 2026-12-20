@@ -57,9 +57,8 @@ export const submitBotOperation = async (
   }
   if (!response.ok && response.status !== 409) {
     const detail = await response.text();
-    throw new Error(
-      `Bot operation rejected (${response.status})${detail ? `: ${detail}` : ""}`,
-    );
+    const suffix = detail ? `: ${detail}` : "";
+    throw new Error(`Bot operation rejected (${response.status})${suffix}`);
   }
   return (await response.json()) as BotOperationRecord;
 };
@@ -78,7 +77,8 @@ export const getBotOperation = async (
     },
   );
   if (response.status === 404) return null;
-  if (!response.ok) throw new Error(`Bot operation lookup rejected (${response.status})`);
+  if (!response.ok)
+    throw new Error(`Bot operation lookup rejected (${response.status})`);
   return (await response.json()) as BotOperationRecord;
 };
 
@@ -129,12 +129,5 @@ export const createBotOperationClient = (
   submit: (operation) => submitBotOperation(baseUrl, token, operation),
   get: (operationId) => getBotOperation(baseUrl, token, operationId),
   getAccessibleSignupChannels: (guildId, userId, channelIds) =>
-    getAccessibleSignupChannels(
-      baseUrl,
-      token,
-      guildId,
-      userId,
-      channelIds,
-    ),
+    getAccessibleSignupChannels(baseUrl, token, guildId, userId, channelIds),
 });
-
