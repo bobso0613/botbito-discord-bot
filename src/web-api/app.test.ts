@@ -196,6 +196,43 @@ describe("web API", () => {
     });
   });
 
+  it("single-flights concurrent guild revalidation for one session", async () => {
+    const { app, dependencies } = setup();
+    const agent = await login(app);
+    const getGuilds = dependencies.oauth.getGuilds as jest.MockedFunction<
+      DiscordOAuthClient["getGuilds"]
+    >;
+    const resolveGuilds: Array<(value: (typeof guildMembership)[]) => void> =
+      [];
+    getGuilds.mockClear();
+    getGuilds.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveGuilds.push(resolve);
+        }),
+    );
+    const now = Date.now();
+    const dateSpy = jest.spyOn(Date, "now").mockReturnValue(now + 61_000);
+
+    try {
+      const responses = Promise.all([
+        agent.get("/api/guilds/guild-1/dashboard/summary").expect(200),
+        agent.get("/api/guilds/guild-1/dashboard/payouts").expect(200),
+        agent.get("/api/guilds/guild-1/dashboard/signups").expect(200),
+        agent.get("/api/guilds/guild-1/dashboard/exports").expect(200),
+        agent.get("/api/guilds/guild-1/dashboard/stats").expect(200),
+        agent.get("/api/guilds/guild-1/dashboard/settings").expect(200),
+      ]);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(getGuilds).toHaveBeenCalledTimes(1);
+      resolveGuilds.forEach((resolve) => resolve([guildMembership]));
+      await responses;
+    } finally {
+      resolveGuilds.forEach((resolve) => resolve([guildMembership]));
+      dateSpy.mockRestore();
+    }
+  });
+
   it("rejects callback state replay or mismatch", async () => {
     const { app } = setup();
     const agent = request.agent(app);
@@ -262,6 +299,23 @@ describe("web API", () => {
         .expect(200);
       expect(response.body).toHaveProperty(key);
     }
+  });
+
+  it("reports uninitialized dashboard settings in section and aggregate reads", async () => {
+    const { app, dependencies } = setup();
+    (
+      dependencies.readGuildSettings as jest.MockedFunction<
+        WebApiDependencies["readGuildSettings"]
+      >
+    ).mockResolvedValue(null);
+    const agent = await login(app);
+
+    await agent
+      .get("/api/guilds/guild-1/dashboard/settings")
+      .expect(404, { error: "GUILD_SETTINGS_NOT_FOUND" });
+    await agent
+      .get("/api/guilds/guild-1/dashboard")
+      .expect(404, { error: "GUILD_SETTINGS_NOT_FOUND" });
   });
 
   it("serves the dashboard aggregate expected by the web client", async () => {
@@ -481,12 +535,19 @@ describe("web API", () => {
   it("deduplicates concurrent configuration refreshes", async () => {
     const { dependencies } = setup();
     let release!: () => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
     const refreshed = new Promise<readonly string[]>((resolve) => {
       release = () => resolve(["guild-1"]);
     });
     const readKnownGuildIds = jest.fn<
       NonNullable<WebApiDependencies["readKnownGuildIds"]>
-    >(() => refreshed);
+    >(() => {
+      markStarted();
+      return refreshed;
+    });
     const scoped = createWebApi({
       sessionSecret: "a-session-secret-with-at-least-32-characters",
       secureCookies: false,
@@ -496,10 +557,11 @@ describe("web API", () => {
       },
     });
     const agent = await login(scoped);
+    readKnownGuildIds.mockClear();
 
     const first = agent.get("/api/me").then((response) => response);
     const second = agent.get("/api/guilds").then((response) => response);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await started;
     release();
     await Promise.all([first, second]);
 

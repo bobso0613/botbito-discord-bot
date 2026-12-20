@@ -93,7 +93,11 @@ executed there through the Discord client and existing bot services; the web
 process never writes bot-owned JSON or Google Sheets state directly. Signup,
 export, payout-thread, payout-release, and administrator-setting operations
 must preserve the matching Discord channel, thread, embed, and DM side effects.
-The dashboard aggregate includes personal and guild payout statistics.
+The dashboard aggregate includes personal and guild payout statistics. Its
+independently fetchable sections are
+`GET /api/guilds/:guildId/dashboard/{summary,payouts,signups,exports,stats,settings}`;
+the `settings` section and aggregate return 404 `GUILD_SETTINGS_NOT_FOUND`
+when the guild has not been initialized.
 
 ## Git Hooks 🪝
 

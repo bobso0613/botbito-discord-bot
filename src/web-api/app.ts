@@ -144,6 +144,21 @@ export const createWebApi = (options: WebApiOptions) => {
       value: Promise<{ personal: PayoutStats; guild: PayoutStats }>;
     }
   >();
+  const guildRevalidations = new Map<
+    string,
+    Promise<DashboardGuildMembership[]>
+  >();
+  const revalidateGuilds = (sessionId: string, accessToken: string) => {
+    const pending = guildRevalidations.get(sessionId);
+    if (pending) return pending;
+    const refresh = options.dependencies.oauth.getGuilds(accessToken);
+    guildRevalidations.set(sessionId, refresh);
+    void refresh.then(
+      () => guildRevalidations.delete(sessionId),
+      () => guildRevalidations.delete(sessionId),
+    );
+    return refresh;
+  };
   const refreshConfiguration = (): Promise<void> => {
     if (
       !options.dependencies.readKnownGuildIds &&
@@ -333,7 +348,8 @@ export const createWebApi = (options: WebApiOptions) => {
       Date.now() - (request.session.guildsCheckedAt ?? 0);
     if (membershipCacheAge >= 60_000) {
       try {
-        request.session.guilds = await options.dependencies.oauth.getGuilds(
+        request.session.guilds = await revalidateGuilds(
+          request.sessionID,
           request.session.accessToken,
         );
         request.session.guildsCheckedAt = Date.now();

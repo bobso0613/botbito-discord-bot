@@ -487,20 +487,20 @@ const parseWebOccupiedAdd = (
   rawInput: string,
 ): { numbers: number[]; mention: string } | null => {
   const input = rawInput.trim();
-  let positionEnd = 0;
-  while (positionEnd < input.length && /[\d,\s]/.test(input[positionEnd]!)) {
-    positionEnd += 1;
-  }
-  const position = input.slice(0, positionEnd).trim();
-  const mention = input.slice(positionEnd).trim();
-  if (mention && !/\s/.test(input[positionEnd - 1] ?? "")) return null;
+  const positionMatch = /^\d+(?:\s*,\s*\d+)*/.exec(input);
+  if (!positionMatch?.[0]) return null;
+  const position = positionMatch[0];
+  const remainder = input.slice(position.length);
+  if (remainder.startsWith(",")) return null;
   const parts = position.split(",").map((part) => part.trim());
-  if (!parts.length || parts.some((part) => !/^\d+$/.test(part))) return null;
   const numbers = parts.map(Number);
   if (numbers.some((number) => !Number.isInteger(number) || number < 1)) {
     return null;
   }
-  return { numbers: [...new Set(numbers)], mention };
+  return {
+    numbers: [...new Set(numbers)],
+    mention: remainder.trim(),
+  };
 };
 
 const hasSlotOccupiedByAnotherUser = (
@@ -534,22 +534,22 @@ const executeWebAddAction = async (
       parsed.numbers,
       target,
     );
-    if (occupied && payload.replaceOccupied === true) {
-      if (target) {
-        return executeOccupiedAdd(
-          operation,
-          interaction,
-          parsed.numbers,
-          addOptions,
-          target,
-        );
-      }
-      await executeAdd(interaction, input, addOptions);
-      return null;
-    }
-    if (occupied) {
+    if (occupied && payload.replaceOccupied !== true) {
       throw new OperationConflictError(
         "An occupied slot needs explicit replacement confirmation.",
+      );
+    }
+    const anyOccupied = parsed.numbers.some(
+      (number) =>
+        existing.slots.find((slot) => slot.number === number)?.signupUserId,
+    );
+    if (anyOccupied && target) {
+      return executeOccupiedAdd(
+        operation,
+        interaction,
+        parsed.numbers,
+        addOptions,
+        target,
       );
     }
   }
