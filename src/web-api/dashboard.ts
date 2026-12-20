@@ -103,6 +103,7 @@ export const toDashboardSignups = (sheets: Record<string, SignupSheet>) => ({
     slots: sheet.slots.map((slot) => ({
       number: slot.number,
       role: slot.role,
+      // Expose slot ownership so members can identify their own signups; reserve IDs remain private.
       signupUserId: slot.signupUserId,
       signupDisplayName: slot.signupDisplayName,
       charNote: slot.charNote,
