@@ -42,6 +42,11 @@ const readGuildSettings = async (
   }
 };
 
+/** Returns the bot-owned guild settings without permitting web-owned mutations. */
+export const getGuildSettings = async (
+  guildId: string,
+): Promise<GuildSettings | null> => readGuildSettings(guildId);
+
 /** Atomically writes a guild's settings JSON, avoiding partial files on process interruption. */
 const writeGuildSettings = async (
   guildId: string,
@@ -132,6 +137,14 @@ export const updateGuildCooldownSettings = async (
       "cooldownInstanceTypes" | "multiplierInstanceTypes"
     >,
   ) => void,
+): Promise<void> => {
+  await mutateGuildSettings(guildId, update);
+};
+
+/** Atomically applies one validated guild-settings update and reloads runtime settings. */
+export const updateGuildSettings = async (
+  guildId: string,
+  update: (settings: GuildSettings) => void,
 ): Promise<void> => {
   await mutateGuildSettings(guildId, update);
 };

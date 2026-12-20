@@ -1,0 +1,357 @@
+import { jest } from "@jest/globals";
+import request from "supertest";
+import type { GuildSettings } from "../types/discord-settings.js";
+import type { SignupSheet } from "../types/signup-sheet.js";
+import { createWebApi, type WebApiDependencies } from "./app.js";
+import type { DiscordOAuthClient } from "./oauth.js";
+
+const guildMembership = {
+  id: "guild-1",
+  name: "Test Guild",
+  iconUrl: null,
+  owner: false,
+  permissions: "32",
+};
+
+const user = {
+  id: "user-1",
+  username: "alice",
+  globalName: "Alice",
+  avatarUrl: null,
+};
+
+const sheet: SignupSheet = {
+  guildId: "guild-1",
+  channelId: "channel-1",
+  title: "Run",
+  organizerId: "user-1",
+  organizerName: "Alice",
+  organizerAvatarUrl: "",
+  partySizes: [1],
+  slots: [],
+  reserves: [],
+  notes: null,
+  thumbnailUrl: null,
+  color: null,
+  instanceType: null,
+  timestamp: null,
+  scheduleTimezone: null,
+  serverTimezone: null,
+};
+
+const settings = {
+  payoutSheetChannelId: "forum-1",
+  guildScheduleSource: {
+    categoryIds: [],
+    scheduleTextChannelIds: [],
+  },
+  cooldownInstanceTypes: [],
+  multiplierInstanceTypes: [],
+  guildIcons: {},
+} as GuildSettings;
+
+const setup = (membership = guildMembership) => {
+  const dependencies: WebApiDependencies = {
+    oauth: {
+      authorizationUrl: (state, verifier) =>
+        new URL(
+          `https://discord.example/oauth?state=${encodeURIComponent(state)}&verifier=${encodeURIComponent(verifier)}`,
+        ),
+      exchangeCode: jest
+        .fn<DiscordOAuthClient["exchangeCode"]>()
+        .mockResolvedValue("access-token"),
+      getUser: jest
+        .fn<DiscordOAuthClient["getUser"]>()
+        .mockResolvedValue(user),
+      getGuilds: jest
+        .fn<DiscordOAuthClient["getGuilds"]>()
+        .mockResolvedValue([membership]),
+    } satisfies DiscordOAuthClient,
+    knownGuildIds: ["guild-1"],
+    payoutGuildIds: ["guild-1"],
+    signupGuildIds: ["guild-1"],
+    readGuildSettings: jest
+      .fn<WebApiDependencies["readGuildSettings"]>()
+      .mockResolvedValue(settings),
+    readSignupSheets: jest
+      .fn<WebApiDependencies["readSignupSheets"]>()
+      .mockResolvedValue({ "channel-1": sheet }),
+    readSignupExports: jest
+      .fn<WebApiDependencies["readSignupExports"]>()
+      .mockResolvedValue({
+        run: {
+          threadId: "thread-1",
+          contents: ["private roster"],
+          participantUserIds: ["secret-user"],
+        },
+      }),
+    readPayoutDetails: jest
+      .fn<WebApiDependencies["readPayoutDetails"]>()
+      .mockResolvedValue({
+        pending: 1,
+        shareReady: 2,
+        distributed: 3,
+        currency: "z",
+      }),
+    readPayoutSummary: jest
+      .fn<WebApiDependencies["readPayoutSummary"]>()
+      .mockResolvedValue({
+        amount: "shareReady",
+        payouts: [{ displayName: "alice", discordTag: "alice", amount: 2 }],
+        total: 2,
+        currency: "z",
+      }),
+    readPayoutStats: jest.fn<
+      NonNullable<WebApiDependencies["readPayoutStats"]>
+    >().mockResolvedValue({
+      personal: {
+        amount: "overall",
+        categories: [{ name: "Test", emoji: "", amount: 2, joinedRuns: 1, totalRuns: 1 }],
+        overall: { amount: 2, joinedRuns: 1, totalRuns: 1 },
+      },
+      guild: {
+        amount: "overall",
+        categories: [{ name: "Test", emoji: "", amount: 2, joinedRuns: 1, totalRuns: 1 }],
+        overall: { amount: 2, joinedRuns: 1, totalRuns: 1 },
+      },
+    }),
+    botOperations: {
+      submit: jest
+        .fn<WebApiDependencies["botOperations"]["submit"]>()
+        .mockImplementation(async (operation) => ({
+          operationId: operation.operationId,
+          status: "succeeded",
+          result: { echoed: operation.type },
+          audit: {
+            actor: operation.actor,
+            guildId: operation.guildId,
+            type: operation.type,
+            action: operation.action,
+            completedAt: "2026-01-01T00:00:00.000Z",
+          },
+        })),
+      get: jest
+        .fn<WebApiDependencies["botOperations"]["get"]>()
+        .mockResolvedValue(null),
+    },
+  };
+  return {
+    dependencies,
+    app: createWebApi({
+      sessionSecret: "a-session-secret-with-at-least-32-characters",
+      secureCookies: false,
+      dependencies,
+    }),
+  };
+};
+
+const login = async (app: ReturnType<typeof createWebApi>) => {
+  const agent = request.agent(app);
+  const authorization = await agent.get("/auth/discord").expect(302);
+  const state = new URL(authorization.headers.location).searchParams.get(
+    "state",
+  );
+  await agent
+    .get(`/auth/discord/callback?code=code&state=${state}`)
+    .expect(302);
+  return agent;
+};
+
+describe("web API", () => {
+  it("protects API routes with an authenticated session", async () => {
+    const { app } = setup();
+    await request(app).get("/api/me").expect(401);
+    await request(app).get("/api/guilds").expect(401);
+  });
+
+  it("completes OAuth and returns normalized current-user and guild data", async () => {
+    const { app } = setup();
+    const agent = await login(app);
+    await agent.get("/api/me").expect(200, {
+      user: { ...user, displayName: "Alice" },
+    });
+    const guilds = await agent.get("/api/guilds").expect(200);
+    expect(guilds.body).toEqual({
+      guilds: [
+        {
+          id: guildMembership.id,
+          name: guildMembership.name,
+          iconUrl: guildMembership.iconUrl,
+          isPayoutEnabled: true,
+          isSignupEnabled: true,
+          permissions: { administrator: false, manageGuild: true },
+        },
+      ],
+    });
+  });
+
+  it("rejects callback state replay or mismatch", async () => {
+    const { app } = setup();
+    const agent = request.agent(app);
+    await agent.get("/auth/discord").expect(302);
+    await agent
+      .get("/auth/discord/callback?code=code&state=wrong")
+      .expect(400, { error: "INVALID_OAUTH_STATE" });
+  });
+
+  it("reads guild state but strips private export contents", async () => {
+    const { app } = setup();
+    const agent = await login(app);
+    await agent
+      .get("/api/guilds/guild-1/settings")
+      .expect(200)
+      .expect((response) => {
+        expect(response.body).not.toHaveProperty("notificationSettings");
+      });
+    const exports = await agent
+      .get("/api/guilds/guild-1/exports")
+      .expect(200);
+    expect(exports.body[0]).not.toHaveProperty("contents");
+    expect(exports.body[0]).not.toHaveProperty("participantUserIds");
+  });
+
+  it("allows all members to read guild dashboard data", async () => {
+    const { app, dependencies } = setup({
+      ...guildMembership,
+      permissions: "0",
+    });
+    const agent = await login(app);
+    await agent
+      .get("/api/guilds/guild-1/signup-sheets")
+      .expect(200);
+    await agent.get("/api/guilds/guild-1/settings").expect(200);
+    await agent.get("/api/guilds/guild-1/exports").expect(200);
+    await agent.get("/api/guilds/guild-1/payout/summary").expect(200);
+    await agent
+      .get("/api/guilds/guild-1/payout/details")
+      .expect(200);
+    expect(dependencies.readPayoutDetails).toHaveBeenCalledWith(
+      "guild-1",
+      "alice",
+    );
+  });
+
+  it("requires membership in configured guilds", async () => {
+    const { app } = setup();
+    const agent = await login(app);
+    await agent
+      .get("/api/guilds/other/settings")
+      .expect(403, { error: "GUILD_FORBIDDEN" });
+  });
+
+  it("serves the dashboard aggregate expected by the web client", async () => {
+    const { app } = setup();
+    const agent = await login(app);
+    const dashboard = await agent
+      .get("/api/guilds/guild-1/dashboard")
+      .expect(200);
+    expect(dashboard.body).toMatchObject({
+      guild: { id: "guild-1" },
+      payout: {
+        currency: "z",
+        members: [
+          {
+            displayName: "alice",
+            discordTag: "alice",
+            pending: 2,
+            shareReady: 2,
+            distributed: 2,
+          },
+        ],
+      },
+      signups: [{ channelId: "channel-1", title: "Run" }],
+      settings: { payoutChannelId: "forum-1" },
+      stats: {
+        personal: [{ name: "Test", amount: 2, joinedRuns: 1, totalRuns: 1 }],
+        guild: [{ name: "Test", amount: 2, joinedRuns: 1, totalRuns: 1 }],
+      },
+    });
+  });
+
+  it("accepts logout as GET", async () => {
+    const { app } = setup();
+    const agent = await login(app);
+    await agent.get("/auth/logout").expect(302).expect("location", "/");
+    await agent.get("/api/me").expect(401);
+  });
+
+  it("submits authenticated mutations to the bot operation boundary", async () => {
+    const { app, dependencies } = setup();
+    const agent = await login(app);
+    const response = await agent
+      .post("/api/guilds/guild-1/signup-sheets/channel-1/actions")
+      .set("Idempotency-Key", "test-operation-1")
+      .send({ action: "remove", payload: { position: "1" } })
+      .expect(200);
+    expect(response.body).toMatchObject({
+      operationId: "test-operation-1",
+      status: "succeeded",
+    });
+    expect(dependencies.botOperations.submit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "signup-action",
+        guildId: "guild-1",
+        channelId: "channel-1",
+        action: "remove",
+        actor: expect.objectContaining({ userId: "user-1" }),
+      }),
+    );
+  });
+
+  it("delegates action-specific authorization to the bot boundary", async () => {
+    const { app } = setup({ ...guildMembership, permissions: "0" });
+    const agent = await login(app);
+    await agent
+      .post("/api/guilds/guild-1/exports")
+      .send({ action: "export", signupChannelId: "channel-1" })
+      .expect(200);
+    await agent
+      .patch("/api/guilds/guild-1/settings")
+      .send({ patch: { payoutChannelId: "forum-2" } })
+      .expect(403, { error: "ADMINISTRATOR_REQUIRED" });
+  });
+
+  it("returns explicit 409 results for unsafe operations", async () => {
+    const { app, dependencies } = setup();
+    (dependencies.botOperations.submit as jest.MockedFunction<
+      typeof dependencies.botOperations.submit
+    >).mockImplementationOnce(async (operation) => ({
+      operationId: operation.operationId,
+      status: "manual-review",
+      result: { error: "ManualReviewError", message: "Manual correction required." },
+      audit: {
+        actor: operation.actor,
+        guildId: operation.guildId,
+        type: operation.type,
+        completedAt: "2026-01-01T00:00:00.000Z",
+      },
+    }));
+    const agent = await login(app);
+    await agent
+      .post("/api/guilds/guild-1/payouts/releases")
+      .send({ userId: "user-2", channelId: "channel-1", amount: 10 })
+      .expect(409)
+      .expect((response) => {
+        expect(response.body.status).toBe("manual-review");
+      });
+  });
+
+  it("returns 503 when the bot operation service is unavailable", async () => {
+    const { app, dependencies } = setup();
+    (dependencies.botOperations.submit as jest.MockedFunction<
+      typeof dependencies.botOperations.submit
+    >).mockRejectedValueOnce(
+      new (await import("./bot-operation-client.js"))
+        .BotOperationUnavailableError("Bot operation service unavailable."),
+    );
+    const agent = await login(app);
+    await agent
+      .post("/api/guilds/guild-1/signup-sheets/channel-1/actions")
+      .send({ action: "add", payload: { input: "2" } })
+      .expect(503, {
+        error: "BOT_OPERATION_SERVICE_UNAVAILABLE",
+        message: "Bot operation service unavailable.",
+      });
+  });
+});
+

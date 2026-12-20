@@ -57,6 +57,14 @@ const readHistory = async (path: string): Promise<ExportHistory> => {
   }
 };
 
+/** Returns persisted export metadata for read-only consumers. */
+export const getGuildSignupExports = async (
+  guildId: string,
+): Promise<ExportHistory> =>
+  readHistory(
+    resolve(process.cwd(), "private", "signup-exports", `${guildId}.json`),
+  );
+
 /**
  * Lists unique thread mentions from this guild's saved signup exports for a member.
  * Participation uses stored roster IDs, falling back to roster-only mentions for legacy history.

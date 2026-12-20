@@ -20,6 +20,7 @@ import {
   SIGNUP_WHEN_BUTTON_ID,
 } from "../constants/signup.js";
 import { getSignupSheet, mutateSignupSheet } from "./signup-sheet.service.js";
+import { getSignupSheetRevision } from "../utils/signup-sheet-revision.js";
 import {
   buildSignupSheetEmbed,
   formatSignupSchedule,
@@ -309,7 +310,18 @@ export const update = async (
   const { sheet, error } = await mutateSignupSheet(
     interaction.guildId,
     interaction.channelId,
-    mutate,
+    (sheet) => {
+      const expectedRevision = (
+        interaction as SignupInteraction & { webExpectedRevision?: string }
+      ).webExpectedRevision;
+      if (
+        expectedRevision &&
+        expectedRevision !== getSignupSheetRevision(sheet)
+      ) {
+        return "The signup sheet changed. Refresh it and retry the operation.";
+      }
+      return mutate(sheet);
+    },
   );
   if (error === "MISSING_SHEET" || !sheet) {
     const content =
