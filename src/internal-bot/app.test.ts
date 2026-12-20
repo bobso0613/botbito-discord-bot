@@ -220,6 +220,25 @@ describe("internal bot operation boundary", () => {
     });
   });
 
+  it("returns invalid-input codes for validation failures", async () => {
+    const validationError = new (
+      await import("./types.js")
+    ).OperationValidationError("Separate slot numbers with commas.");
+    executeSignupOperation.mockRejectedValueOnce(validationError);
+    const app = createInternalBotApi("private-token", readyClient);
+    const response = await withToken(request(app).post("/internal/operations"))
+      .send(operation({ operationId: "invalid-operation" }))
+      .expect(409);
+
+    expect(response.body).toMatchObject({
+      status: "failed",
+      result: {
+        code: "INVALID_INPUT",
+        message: "Separate slot numbers with commas.",
+      },
+    });
+  });
+
   it("returns 404 for unknown or interrupted operation records", async () => {
     const app = createInternalBotApi("private-token", readyClient);
     await withToken(

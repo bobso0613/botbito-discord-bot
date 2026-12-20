@@ -61,6 +61,7 @@ import { getSignupSheetRevision } from "../utils/signup-sheet-revision.js";
 import {
   ManualReviewError,
   OperationConflictError,
+  OperationValidationError,
   type BotOperationActor,
   type BotOperationRequest,
 } from "./types.js";
@@ -492,7 +493,7 @@ const parseWebOccupiedAdd = (
   const position = positionMatch[0];
   const remainder = input.slice(position.length);
   if (/^\s+\d/.test(remainder)) {
-    throw new OperationConflictError("Separate slot numbers with commas.");
+    throw new OperationValidationError("Separate slot numbers with commas.");
   }
   if (remainder.startsWith(",")) return null;
   const parts = position.split(",").map((part) => part.trim());

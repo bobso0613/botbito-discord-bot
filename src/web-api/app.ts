@@ -25,6 +25,8 @@ import {
 } from "./dto.js";
 import { createOAuthState, type DiscordOAuthClient } from "./oauth.js";
 import type { DashboardGuildMembership, DashboardUser } from "./types.js";
+import { createGuildRevalidator } from "./guild-revalidation.js";
+export { createGuildRevalidator } from "./guild-revalidation.js";
 import {
   BotOperationUnavailableError,
   type BotOperation,
@@ -144,21 +146,9 @@ export const createWebApi = (options: WebApiOptions) => {
       value: Promise<{ personal: PayoutStats; guild: PayoutStats }>;
     }
   >();
-  const guildRevalidations = new Map<
-    string,
-    Promise<DashboardGuildMembership[]>
-  >();
-  const revalidateGuilds = (sessionId: string, accessToken: string) => {
-    const pending = guildRevalidations.get(sessionId);
-    if (pending) return pending;
-    const refresh = options.dependencies.oauth.getGuilds(accessToken);
-    guildRevalidations.set(sessionId, refresh);
-    void refresh.then(
-      () => guildRevalidations.delete(sessionId),
-      () => guildRevalidations.delete(sessionId),
-    );
-    return refresh;
-  };
+  const revalidateGuilds = createGuildRevalidator(
+    options.dependencies.oauth.getGuilds,
+  );
   const refreshConfiguration = (): Promise<void> => {
     if (
       !options.dependencies.readKnownGuildIds &&

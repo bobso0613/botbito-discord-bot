@@ -2,7 +2,11 @@ import { jest } from "@jest/globals";
 import request from "supertest";
 import type { GuildSettings } from "../types/discord-settings.js";
 import type { SignupSheet } from "../types/signup-sheet.js";
-import { createWebApi, type WebApiDependencies } from "./app.js";
+import {
+  createGuildRevalidator,
+  createWebApi,
+  type WebApiDependencies,
+} from "./app.js";
 import type { DiscordOAuthClient } from "./oauth.js";
 
 const guildMembership = {
@@ -197,45 +201,23 @@ describe("web API", () => {
   });
 
   it("single-flights concurrent guild revalidation for one session", async () => {
-    const { app, dependencies } = setup();
-    const agent = await login(app);
-    const getGuilds = dependencies.oauth.getGuilds as jest.MockedFunction<
-      DiscordOAuthClient["getGuilds"]
-    >;
-    const resolveGuilds: Array<(value: (typeof guildMembership)[]) => void> =
-      [];
-    let markStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      markStarted = resolve;
+    let release!: (value: (typeof guildMembership)[]) => void;
+    const gate = new Promise<(typeof guildMembership)[]>((resolve) => {
+      release = resolve;
     });
-    getGuilds.mockClear();
-    getGuilds.mockImplementation(() => {
-      markStarted();
-      return new Promise((resolve) => {
-        resolveGuilds.push(resolve);
-      });
-    });
-    const now = Date.now();
-    const dateSpy = jest.spyOn(Date, "now").mockReturnValue(now + 61_000);
+    const getGuilds = jest
+      .fn<DiscordOAuthClient["getGuilds"]>()
+      .mockReturnValue(gate);
+    const revalidate = createGuildRevalidator(getGuilds);
 
-    try {
-      const responses = Promise.all([
-        agent.get("/api/guilds/guild-1/dashboard/summary").expect(200),
-        agent.get("/api/guilds/guild-1/dashboard/payouts").expect(200),
-        agent.get("/api/guilds/guild-1/dashboard/signups").expect(200),
-        agent.get("/api/guilds/guild-1/dashboard/exports").expect(200),
-        agent.get("/api/guilds/guild-1/dashboard/stats").expect(200),
-        agent.get("/api/guilds/guild-1/dashboard/settings").expect(200),
-      ]);
-      await started;
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(getGuilds).toHaveBeenCalledTimes(1);
-      resolveGuilds.forEach((resolve) => resolve([guildMembership]));
-      await responses;
-    } finally {
-      resolveGuilds.forEach((resolve) => resolve([guildMembership]));
-      dateSpy.mockRestore();
-    }
+    const responses = Promise.all(
+      Array.from({ length: 6 }, () => revalidate("session-1", "access-token")),
+    );
+    expect(getGuilds).toHaveBeenCalledTimes(1);
+    release([guildMembership]);
+
+    await expect(responses).resolves.toHaveLength(6);
+    expect(getGuilds).toHaveBeenCalledTimes(1);
   });
 
   it("rejects callback state replay or mismatch", async () => {

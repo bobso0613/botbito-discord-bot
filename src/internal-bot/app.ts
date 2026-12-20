@@ -27,14 +27,12 @@ import {
 import {
   ManualReviewError,
   OperationConflictError,
+  OperationValidationError,
   type BotOperationRecord,
   type BotOperationRequest,
 } from "./types.js";
 
-const validBearerToken = (
-  request: Request,
-  expectedToken: string,
-): boolean => {
+const validBearerToken = (request: Request, expectedToken: string): boolean => {
   const supplied = request.headers.authorization?.replace(/^Bearer /, "") ?? "";
   const suppliedBytes = Buffer.from(supplied);
   const expectedBytes = Buffer.from(expectedToken);
@@ -78,9 +76,7 @@ const getWebCommandName = (operation: BotOperationRequest): string => {
   }
 };
 
-const getWebOperationParameters = (
-  operation: BotOperationRequest,
-): string => {
+const getWebOperationParameters = (operation: BotOperationRequest): string => {
   const parameters = {
     operationType: operation.type,
     channelId: operation.channelId,
@@ -155,6 +151,8 @@ const failedOperationRecord = (
   };
   if (error instanceof OperationConflictError) {
     Object.assign(result.result!, { code: "STALE_OPERATION" });
+  } else if (error instanceof OperationValidationError) {
+    Object.assign(result.result!, { code: "INVALID_INPUT" });
   } else if ((error as { code?: string })?.code === "FORBIDDEN") {
     Object.assign(result.result!, { code: "FORBIDDEN" });
   }
@@ -172,12 +170,7 @@ export const createInternalBotApi = (token: string, client?: Client) => {
   const operationPruneIntervalMs = 60 * 60 * 1_000;
   let lastOperationPruneAt = 0;
   const operationFile = (operationId: string): string =>
-    resolve(
-      process.cwd(),
-      "private",
-      "web-operations",
-      `${operationId}.json`,
-    );
+    resolve(process.cwd(), "private", "web-operations", `${operationId}.json`);
   const storeOperation = async (
     operationId: string,
     value: Record<string, unknown>,
@@ -344,17 +337,14 @@ export const createInternalBotApi = (token: string, client?: Client) => {
     remember(fingerprints, operation.operationId, fingerprint);
     const stored = await readOperation(operation.operationId);
     if (stored) {
-      sendStoredOperation(
-        response,
-        operation.operationId,
-        fingerprint,
-        stored,
-      );
+      sendStoredOperation(response, operation.operationId, fingerprint, stored);
       return;
     }
     const existing = completed.get(operation.operationId);
     if (existing) {
-      response.status(existing.status === "succeeded" ? 200 : 409).json(existing);
+      response
+        .status(existing.status === "succeeded" ? 200 : 409)
+        .json(existing);
       return;
     }
     const pending = operations.get(operation.operationId);
@@ -441,4 +431,3 @@ export const createInternalBotApi = (token: string, client?: Client) => {
   });
   return app;
 };
-
