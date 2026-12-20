@@ -27,7 +27,7 @@ import {
   executeSwap,
   executeTbc,
   publishToChannel,
-  resolveTargetUser,
+  resolveAddTarget,
   sendActionNotices,
   sendReplacementNotices,
   type AddOptions,
@@ -225,8 +225,11 @@ export const filterAccessibleSignupSheetChannels = async (
 };
 
 const assertOperationGuildAllowed = (operation: BotOperationRequest): void => {
+  if (operation.type === "guild-settings") return;
   const allowedGuilds =
-    operation.type === "payout-release" || operation.type === "export-action"
+    operation.type === "payout-release" ||
+    operation.type === "export-action" ||
+    operation.type === "signup-export"
       ? PAYOUT_GUILD_IDS
       : SIGNUP_GUILD_IDS;
   if (!allowedGuilds.includes(operation.guildId)) {
@@ -290,7 +293,7 @@ const createWebInteraction = (
     },
     async reply(options) {
       this.replied = true;
-      if (isEphemeralReply(options)) {
+      if (this.failed || isEphemeralReply(options)) {
         this.failed = true;
         this.privateContent = replyContent(options);
         return {
@@ -307,6 +310,15 @@ const createWebInteraction = (
     },
     async editReply(options) {
       this.replied = true;
+      if (this.failed || isEphemeralReply(options)) {
+        this.failed = true;
+        this.privateContent = replyContent(options);
+        return {
+          id: "web-private-edit-reply",
+          channel,
+          content: this.privateContent,
+        } as Message;
+      }
       this.lastMessage = await sendMessage(
         channel,
         options as DiscordMessageOptions,
@@ -315,7 +327,7 @@ const createWebInteraction = (
     },
     async followUp(options) {
       this.replied = true;
-      if (isEphemeralReply(options)) {
+      if (this.failed || isEphemeralReply(options)) {
         this.failed = true;
         this.privateContent = replyContent(options);
         return {
@@ -505,9 +517,10 @@ const executeSimpleSignupAction = async (
             existing.slots.find((slot) => slot.number === number)?.signupUserId,
           );
           if (occupied && payload.replaceOccupied === true) {
-            const target = parsed.mention
-              ? await resolveTargetUser(interaction, parsed.mention)
-              : interaction.user;
+            const target = await resolveAddTarget(
+              interaction,
+              parsed.mention,
+            );
             if (!target) {
               await executeAdd(interaction, input, addOptions);
               break;
@@ -518,6 +531,11 @@ const executeSimpleSignupAction = async (
               parsed.numbers,
               addOptions,
               target,
+            );
+          }
+          if (occupied) {
+            throw new OperationConflictError(
+              "An occupied slot needs explicit replacement confirmation.",
             );
           }
         }

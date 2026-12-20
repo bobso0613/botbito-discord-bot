@@ -7,7 +7,6 @@ import {
 import {
   DISCORD_SETTINGS,
   PAYOUT_GUILD_IDS,
-  SIGNUP_GUILD_IDS,
 } from "../config/discord-settings.js";
 import { logger } from "../utils/logger.js";
 import { ORGANIZER_EXPORT_ERROR } from "../constants/signup.js";
@@ -125,8 +124,8 @@ export const executeSignupExportOperation = async (
   client: Client,
   operation: BotOperationRequest,
 ): Promise<unknown> => {
-  if (!SIGNUP_GUILD_IDS.includes(operation.guildId)) {
-    throw new Error("Signup operations are not enabled for this guild.");
+  if (!PAYOUT_GUILD_IDS.includes(operation.guildId)) {
+    throw new Error("Payout operations are not enabled for this guild.");
   }
   await getInteractionContext(client, operation);
   const { sheet, forum } = await getExportContext(client, operation);

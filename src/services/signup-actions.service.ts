@@ -1212,7 +1212,7 @@ const resolveGuildDisplayName = async (
   return member?.displayName ?? user.displayName;
 };
 
-const resolveAddTarget = async (
+export const resolveAddTarget = async (
   interaction: SignupInteraction,
   mentionText: string,
 ): Promise<Pick<User, "id" | "displayName"> | null> => {

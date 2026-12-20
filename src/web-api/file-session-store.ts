@@ -1,6 +1,7 @@
 import {
   createCipheriv,
   createDecipheriv,
+  hkdfSync,
   createHash,
   randomBytes,
 } from "node:crypto";
@@ -39,7 +40,15 @@ export class FileSessionStore extends session.Store {
     secret: string,
   ) {
     super();
-    this.key = createHash("sha256").update(secret).digest();
+    this.key = Buffer.from(
+      hkdfSync(
+        "sha256",
+        Buffer.from(secret),
+        "botbito-web-sessions",
+        "aes-256-gcm",
+        32,
+      ),
+    );
   }
 
   private sessionFile(sessionId: string): string {
@@ -103,7 +112,12 @@ export class FileSessionStore extends session.Store {
           callback(null, null);
           return;
         }
-        callback(error);
+        logger.warn("Discarding unreadable web session:", error);
+        await rm(this.sessionFile(sessionId), { force: true }).catch(
+          (removeError) =>
+            logger.warn("Could not remove unreadable web session:", removeError),
+        );
+        callback(null, null);
       }
     })();
   }
@@ -168,7 +182,8 @@ export class FileSessionStore extends session.Store {
                 await rm(file, { force: true });
               }
             } catch (error) {
-              logger.warn("Could not prune invalid web session file:", file, error);
+              logger.warn("Removing invalid web session file:", file, error);
+              await rm(file, { force: true });
             }
           }),
       );

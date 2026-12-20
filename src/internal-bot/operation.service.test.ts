@@ -4,7 +4,7 @@ import type { SignupSheet } from "../types/signup-sheet.js";
 import type { BotOperationRequest } from "./types.js";
 
 const executeAdd = jest.fn();
-const resolveTargetUser = jest.fn();
+const resolveAddTarget = jest.fn();
 const getSignupSheet = jest.fn();
 const mutateSignupSheet = jest.fn();
 const createSignupSheet = jest.fn();
@@ -40,7 +40,7 @@ jest.unstable_mockModule("../services/signup-actions.service.js", () => ({
   executeSwap: jest.fn(),
   executeTbc: jest.fn(),
   publishToChannel,
-  resolveTargetUser,
+  resolveAddTarget,
   sendActionNotices: jest.fn(),
   sendReplacementNotices: jest.fn(),
 }));
@@ -106,7 +106,7 @@ const sheet: SignupSheet = {
   instanceType: null,
   timestamp: null,
   scheduleTimezone: null,
-  serverTimezone: 8,
+  serverTimezone: "GMT+8",
   messageId: null,
 };
 const actor = {
@@ -158,7 +158,10 @@ const makeChannel = (
   };
   return channel;
 };
-const makeClient = (channels: ReturnType<typeof makeChannel>[]) => {
+const makeClient = (
+  channels: ReturnType<typeof makeChannel>[],
+  options: { actorIsAdministrator?: boolean } = {},
+) => {
   const channelById = new Map(channels.map((channel) => [channel.id, channel]));
   const members = {
     actor: {
@@ -166,6 +169,15 @@ const makeClient = (channels: ReturnType<typeof makeChannel>[]) => {
       displayName: "A*ctor",
       displayAvatarURL: () => "https://cdn.invalid/actor.png",
       user: { id: "actor" },
+      permissions: {
+        has: () => options.actorIsAdministrator ?? true,
+      },
+    },
+    owner: {
+      id: "owner",
+      displayName: "Owner",
+      displayAvatarURL: () => "https://cdn.invalid/owner.png",
+      user: { id: "owner" },
       permissions: { has: () => true },
     },
     target: {
@@ -173,6 +185,12 @@ const makeClient = (channels: ReturnType<typeof makeChannel>[]) => {
       displayName: "Target",
       displayAvatarURL: () => "https://cdn.invalid/target.png",
       user: { id: "target" },
+    },
+    outsider: {
+      id: "outsider",
+      displayName: "Outsider",
+      displayAvatarURL: () => "https://cdn.invalid/outsider.png",
+      user: { id: "outsider" },
     },
   };
   const guild = {
@@ -209,7 +227,7 @@ describe("operation service authorization and validation", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     executeAdd.mockReset();
-    resolveTargetUser.mockReset();
+    resolveAddTarget.mockReset();
     publishToChannel.mockReset();
     getSignupSheet.mockResolvedValue(structuredClone(sheet));
     mutateSignupSheet.mockImplementation(
@@ -279,7 +297,7 @@ describe("operation service authorization and validation", () => {
     expect(executeAdd).not.toHaveBeenCalled();
   });
 
-  it("routes occupied add without replaceOccupied through normal add validation", async () => {
+  it("rejects an occupied add without explicit replacement confirmation", async () => {
     const occupied = structuredClone(sheet);
     occupied.slots[0]!.signupUserId = "existing";
     occupied.slots[0]!.signupDisplayName = "Existing";
@@ -287,16 +305,13 @@ describe("operation service authorization and validation", () => {
     const channel = makeChannel("channel-visible");
     const { client } = makeClient([channel]);
 
-    await executeSignupOperation(
+    await expect(executeSignupOperation(
       client as never,
       operation({ payload: { input: "1" } }),
+    )).rejects.toThrow(
+      "An occupied slot needs explicit replacement confirmation.",
     );
-
-    expect(executeAdd).toHaveBeenCalledWith(
-      expect.any(Object),
-      "1",
-      expect.objectContaining({ char: null, tbc: false }),
-    );
+    expect(executeAdd).not.toHaveBeenCalled();
     expect(mutateSignupSheet).not.toHaveBeenCalled();
   });
 
@@ -305,7 +320,7 @@ describe("operation service authorization and validation", () => {
     occupied.slots[0]!.signupUserId = "existing";
     occupied.slots[0]!.signupDisplayName = "Existing";
     getSignupSheet.mockResolvedValue(occupied);
-    resolveTargetUser.mockResolvedValue({
+    resolveAddTarget.mockResolvedValue({
       id: "target",
       displayName: "Target",
     });
@@ -362,6 +377,27 @@ describe("operation service authorization and validation", () => {
     expect(createSignupSheet).not.toHaveBeenCalled();
   });
 
+  it("reports a setup conflict when a signup sheet already exists", async () => {
+    const { client } = makeClient([makeChannel("channel-visible")]);
+    createSignupSheet.mockResolvedValue(false);
+
+    await expect(executeSignupOperation(
+      client as never,
+      operation({
+        action: "setup",
+        payload: {
+          title: "Run",
+          datetime: "TBD",
+          partySizes: [2],
+          serverTimezone: "GMT+8",
+        },
+      }),
+    )).rejects.toThrow(
+      "A signup sheet already exists. Use the change action.",
+    );
+    expect(publishToChannel).not.toHaveBeenCalled();
+  });
+
   it("rejects disabled guilds at the signup bot boundary", async () => {
     const { client } = makeClient([]);
     await expect(executeSignupOperation(
@@ -369,6 +405,91 @@ describe("operation service authorization and validation", () => {
       operation({ guildId: "other-guild" }),
     )).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(client.guilds.fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects managed signup changes from users outside the organizer and roster", async () => {
+    const channel = makeChannel("channel-visible");
+    const { client } = makeClient([channel]);
+
+    await expect(executeSignupOperation(
+      client as never,
+      operation({
+        actor: { ...actor, userId: "outsider", username: "outsider" },
+        action: "change",
+        payload: { title: "Changed" },
+      }),
+    )).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(mutateSignupSheet).not.toHaveBeenCalled();
+  });
+
+  it("allows an administrator to update guild settings outside static signup guilds", async () => {
+    const { client } = makeClient([], { actorIsAdministrator: true });
+    getGuildSettings.mockResolvedValue({
+      guildScheduleSource: {
+        categoryIds: [],
+        scheduleTextChannelIds: [],
+        excludedChannelIds: [],
+        roleRestrictedChannels: {},
+      },
+      cooldownInstanceTypes: [],
+      multiplierInstanceTypes: [],
+      guildIcons: {},
+    });
+
+    await expect(executeGuildSettingsOperation(
+      client as never,
+      operation({
+        type: "guild-settings",
+        guildId: "settings-only-guild",
+        actor: {
+          ...actor,
+          permissions: PermissionFlagsBits.Administrator.toString(),
+        },
+        payload: {},
+      }),
+    )).resolves.toEqual({ guildId: "settings-only-guild", updated: [] });
+    expect(updateGuildSettings).toHaveBeenCalledWith(
+      "settings-only-guild",
+      expect.any(Function),
+    );
+  });
+
+  it("allows the Discord guild owner to update guild settings", async () => {
+    const { client } = makeClient([], { actorIsAdministrator: false });
+    getGuildSettings.mockResolvedValue({
+      guildScheduleSource: {
+        categoryIds: [],
+        scheduleTextChannelIds: [],
+        excludedChannelIds: [],
+        roleRestrictedChannels: {},
+      },
+      cooldownInstanceTypes: [],
+      multiplierInstanceTypes: [],
+      guildIcons: {},
+    });
+
+    await expect(executeGuildSettingsOperation(
+      client as never,
+      operation({
+        type: "guild-settings",
+        actor: { ...actor, userId: "owner", owner: true },
+        payload: {},
+      }),
+    )).resolves.toMatchObject({ guildId: "signup-guild" });
+  });
+
+  it("rejects non-administrators from updating guild settings", async () => {
+    const { client } = makeClient([], { actorIsAdministrator: false });
+
+    await expect(executeGuildSettingsOperation(
+      client as never,
+      operation({ type: "guild-settings", payload: {} }),
+    )).rejects.toMatchObject({
+      message: "Administrator permission is required.",
+      code: "FORBIDDEN",
+    });
+    expect(getGuildSettings).not.toHaveBeenCalled();
+    expect(updateGuildSettings).not.toHaveBeenCalled();
   });
 
   it.each([

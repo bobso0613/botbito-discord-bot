@@ -42,6 +42,10 @@ export interface WebApiDependencies {
   oauth: DiscordOAuthClient;
   knownGuildIds: readonly string[];
   readKnownGuildIds?(): Promise<readonly string[]>;
+  readGuildScopes?(): Promise<{
+    payoutGuildIds: readonly string[];
+    signupGuildIds: readonly string[];
+  }>;
   payoutGuildIds?: readonly string[];
   signupGuildIds?: readonly string[];
   readGuildSettings(guildId: string): Promise<GuildSettings | null>;
@@ -128,7 +132,14 @@ const cacheReader = <T,>(
 export const createWebApi = (options: WebApiOptions) => {
   const app = express();
   const knownGuildIds = new Set(options.dependencies.knownGuildIds);
-  let knownGuildsCheckedAt = 0;
+  const payoutGuildIds = new Set(
+    options.dependencies.payoutGuildIds ?? DISCORD_SETTINGS.payoutGuildIds,
+  );
+  const signupGuildIds = new Set(
+    options.dependencies.signupGuildIds ?? knownGuildIds,
+  );
+  let configurationCheckedAt = 0;
+  let configurationRefresh: Promise<void> | null = null;
   const summaryCache = new Map<
     string,
     { expiresAt: number; value: Promise<PayoutSummary> }
@@ -140,24 +151,45 @@ export const createWebApi = (options: WebApiOptions) => {
       value: Promise<{ personal: PayoutStats; guild: PayoutStats }>;
     }
   >();
-  const refreshKnownGuildIds = async (): Promise<void> => {
+  const refreshConfiguration = (): Promise<void> => {
     if (
-      !options.dependencies.readKnownGuildIds ||
-      Date.now() - knownGuildsCheckedAt < 60_000
+      !options.dependencies.readKnownGuildIds &&
+      !options.dependencies.readGuildScopes
     ) {
-      return;
+      return Promise.resolve();
     }
-    let refreshed: readonly string[];
-    try {
-      refreshed = await options.dependencies.readKnownGuildIds();
-    } catch (error) {
-      knownGuildsCheckedAt = Date.now();
-      logger.warn("Could not refresh bot guild membership:", error);
-      return;
+    if (Date.now() - configurationCheckedAt < 60_000) {
+      return configurationRefresh ?? Promise.resolve();
     }
-    knownGuildIds.clear();
-    for (const guildId of refreshed) knownGuildIds.add(guildId);
-    knownGuildsCheckedAt = Date.now();
+    if (configurationRefresh) return configurationRefresh;
+    configurationCheckedAt = Date.now();
+    configurationRefresh = (async () => {
+      try {
+        const [refreshedGuilds, refreshedScopes] = await Promise.all([
+          options.dependencies.readKnownGuildIds?.(),
+          options.dependencies.readGuildScopes?.(),
+        ]);
+        if (refreshedGuilds) {
+          knownGuildIds.clear();
+          for (const guildId of refreshedGuilds) knownGuildIds.add(guildId);
+        }
+        if (refreshedScopes) {
+          payoutGuildIds.clear();
+          signupGuildIds.clear();
+          for (const guildId of refreshedScopes.payoutGuildIds) {
+            payoutGuildIds.add(guildId);
+          }
+          for (const guildId of refreshedScopes.signupGuildIds) {
+            signupGuildIds.add(guildId);
+          }
+        }
+      } catch (error) {
+        logger.warn("Could not refresh bot guild configuration:", error);
+      } finally {
+        configurationRefresh = null;
+      }
+    })();
+    return configurationRefresh;
   };
   const readPayoutSummary = (
     guildId: string,
@@ -179,12 +211,6 @@ export const createWebApi = (options: WebApiOptions) => {
       statsCache,
     );
   };
-  const payoutGuildIds = new Set(
-    options.dependencies.payoutGuildIds ?? DISCORD_SETTINGS.payoutGuildIds,
-  );
-  const signupGuildIds = new Set(
-    options.dependencies.signupGuildIds ?? knownGuildIds,
-  );
   app.disable("x-powered-by");
   app.set("trust proxy", 1);
   app.use((request, response, next) => {
@@ -333,7 +359,7 @@ export const createWebApi = (options: WebApiOptions) => {
           return;
         }
       }
-      await refreshKnownGuildIds();
+      await refreshConfiguration();
       next();
     },
   );
@@ -437,6 +463,49 @@ export const createWebApi = (options: WebApiOptions) => {
       Object.entries(sheets).filter(([channelId]) => accessible.has(channelId)),
     );
   };
+  const hasGuildPermission = (
+    membership: DashboardGuildMembership,
+    permission: bigint,
+  ): boolean => {
+    if (membership.owner) return true;
+    try {
+      return (BigInt(membership.permissions) & permission) !== 0n;
+    } catch {
+      return false;
+    }
+  };
+  const readAccessibleExports = async (
+    guildId: string,
+    userId: string,
+    membership: DashboardGuildMembership,
+    exports: ExportHistory,
+  ): Promise<ExportHistory> => {
+    const channelIds = [
+      ...new Set(
+        Object.values(exports).flatMap((entry) =>
+          entry.signupChannelId ? [entry.signupChannelId] : [],
+        ),
+      ),
+    ];
+    const accessible = new Set<string>();
+    for (let offset = 0; offset < channelIds.length; offset += 200) {
+      const permitted =
+        await options.dependencies.botOperations.getAccessibleSignupChannels(
+          guildId,
+          userId,
+          channelIds.slice(offset, offset + 200),
+        );
+      for (const channelId of permitted) accessible.add(channelId);
+    }
+    const manageGuild = hasGuildPermission(membership, 0x20n);
+    return Object.fromEntries(
+      Object.entries(exports).filter(([, entry]) =>
+        entry.signupChannelId
+          ? accessible.has(entry.signupChannelId)
+          : manageGuild,
+      ),
+    );
+  };
   const mutationResponse = (
     response: Response,
     result: BotOperationRecord,
@@ -481,7 +550,9 @@ export const createWebApi = (options: WebApiOptions) => {
           signupGuildIds.has(guildId)
             ? readAccessibleSheets(guildId, user.id)
             : Promise.resolve<Record<string, SignupSheet>>({}),
-          options.dependencies.readSignupExports(guildId),
+          payoutEnabled
+            ? options.dependencies.readSignupExports(guildId)
+            : Promise.resolve<ExportHistory>({}),
           payoutEnabled
             ? readPayoutSummary(guildId, "pending")
             : Promise.resolve(emptySummary("pending")),
@@ -499,6 +570,12 @@ export const createWebApi = (options: WebApiOptions) => {
         response.status(404).json({ error: "GUILD_SETTINGS_NOT_FOUND" });
         return;
       }
+      const accessibleExports = await readAccessibleExports(
+        guildId,
+        user.id,
+        membership,
+        exports,
+      );
       const memberByTag = new Map(
         [...pending.payouts, ...shareReady.payouts, ...distributed.payouts].map(
           (member) => [
@@ -580,13 +657,7 @@ export const createWebApi = (options: WebApiOptions) => {
           notes: sheet.notes,
           updatedAt: getSignupSheetRevision(sheet),
         })),
-        exports: Object.entries(exports)
-          .filter(
-            ([, entry]) =>
-              entry.signupChannelId !== undefined &&
-              entry.signupChannelId in sheets,
-          )
-          .map(([id, entry]) => ({
+        exports: Object.entries(accessibleExports).map(([id, entry]) => ({
             id,
             threadId: entry.threadId,
             organizerName: entry.organizerName ?? null,
@@ -648,7 +719,7 @@ export const createWebApi = (options: WebApiOptions) => {
     "/api/guilds/:guildId/exports",
     asyncRoute(async (request, response) => {
       if (
-        !requireSignupGuild(
+        !requirePayoutGuild(
           response,
           request.params.guildId! as string,
         )
@@ -815,19 +886,17 @@ export const createWebApi = (options: WebApiOptions) => {
     asyncRoute(async (request, response) => {
       const guildId = request.params.guildId! as string;
       if (!requirePayoutGuild(response, guildId)) return;
-      const sheets = await readAccessibleSheets(
-        guildId,
-        (request as AuthenticatedRequest).session.user.id,
-      );
+      const authenticated = request as AuthenticatedRequest;
       const exports = await options.dependencies.readSignupExports(guildId);
       response.json(
         toExportMetadataDto(
-          Object.fromEntries(
-            Object.entries(exports).filter(
-              ([, entry]) =>
-                entry.signupChannelId !== undefined &&
-                entry.signupChannelId in sheets,
-            ),
+          await readAccessibleExports(
+            guildId,
+            authenticated.session.user.id,
+            authenticated.session.guilds.find(
+              (guild) => guild.id === guildId,
+            )!,
+            exports,
           ),
         ),
       );

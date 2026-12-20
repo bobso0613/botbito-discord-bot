@@ -415,5 +415,156 @@ describe("web API", () => {
         message: "Bot operation service unavailable.",
       });
   });
+
+  it("refreshes known guilds and scopes before evaluating API routes", async () => {
+    const { dependencies } = setup();
+    const refreshedDependencies = {
+      ...dependencies,
+      knownGuildIds: [],
+      payoutGuildIds: [],
+      signupGuildIds: [],
+      readKnownGuildIds: jest
+        .fn<NonNullable<WebApiDependencies["readKnownGuildIds"]>>()
+        .mockResolvedValue(["guild-1"]),
+      readGuildScopes: jest
+        .fn<NonNullable<WebApiDependencies["readGuildScopes"]>>()
+        .mockResolvedValue({
+        payoutGuildIds: ["guild-1"],
+        signupGuildIds: ["guild-1"],
+        }),
+    };
+    const refreshedApp = createWebApi({
+      sessionSecret: "a-session-secret-with-at-least-32-characters",
+      secureCookies: false,
+      dependencies: refreshedDependencies,
+    });
+    const agent = await login(refreshedApp);
+
+    const guilds = await agent.get("/api/guilds").expect(200);
+    expect(guilds.body.guilds).toEqual([
+      expect.objectContaining({
+        id: "guild-1",
+        isPayoutEnabled: true,
+        isSignupEnabled: true,
+      }),
+    ]);
+    await agent
+      .post("/api/guilds/guild-1/payouts/releases")
+      .send({ userId: "user-2", channelId: "channel-1", amount: 10 })
+      .expect(200);
+    await agent
+      .post("/api/guilds/guild-1/signup-sheets/channel-1/actions")
+      .send({ action: "add", payload: { input: "1" } })
+      .expect(200);
+  });
+
+  it("deduplicates concurrent configuration refreshes", async () => {
+    const { dependencies } = setup();
+    let release!: () => void;
+    const refreshed = new Promise<readonly string[]>((resolve) => {
+      release = () => resolve(["guild-1"]);
+    });
+    const readKnownGuildIds = jest.fn<
+      NonNullable<WebApiDependencies["readKnownGuildIds"]>
+    >(() => refreshed);
+    const scoped = createWebApi({
+      sessionSecret: "a-session-secret-with-at-least-32-characters",
+      secureCookies: false,
+      dependencies: {
+        ...dependencies,
+        readKnownGuildIds,
+      },
+    });
+    const agent = await login(scoped);
+
+    const first = agent.get("/api/me").then((response) => response);
+    const second = agent.get("/api/guilds").then((response) => response);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    release();
+    await Promise.all([first, second]);
+
+    expect(readKnownGuildIds).toHaveBeenCalledTimes(1);
+  });
+
+  it("caches payout summary and stats reads across dashboard requests", async () => {
+    const { app, dependencies } = setup();
+    const agent = await login(app);
+
+    await agent.get("/api/guilds/guild-1/payout/summary").expect(200);
+    await agent.get("/api/guilds/guild-1/payout/summary").expect(200);
+    expect(dependencies.readPayoutSummary).toHaveBeenCalledTimes(1);
+
+    await agent.get("/api/guilds/guild-1/dashboard").expect(200);
+    await agent.get("/api/guilds/guild-1/dashboard").expect(200);
+    expect(dependencies.readPayoutStats).toHaveBeenCalledTimes(1);
+    expect(dependencies.readPayoutSummary).toHaveBeenCalledTimes(3);
+  });
+
+  it("retains exports when their live signup sheet has been deleted", async () => {
+    const { app, dependencies } = setup();
+    (
+      dependencies.readSignupSheets as jest.MockedFunction<
+        WebApiDependencies["readSignupSheets"]
+      >
+    ).mockResolvedValue({});
+    const agent = await login(app);
+
+    await agent
+      .get("/api/guilds/guild-1/signup-sheets")
+      .expect(200, []);
+    const exports = await agent
+      .get("/api/guilds/guild-1/exports")
+      .expect(200);
+    expect(exports.body).toEqual([
+      expect.objectContaining({
+        runKey: "run",
+        threadId: "thread-1",
+        signupChannelId: "channel-1",
+      }),
+    ]);
+  });
+
+  it("shows legacy exports only to users with Manage Guild", async () => {
+    const withoutManage = setup({
+      ...guildMembership,
+      permissions: "8",
+    });
+    (
+      withoutManage.dependencies.readSignupExports as jest.MockedFunction<
+        WebApiDependencies["readSignupExports"]
+      >
+    ).mockResolvedValue({
+      legacy: {
+        threadId: "legacy-thread",
+        contents: ["legacy"],
+      },
+    });
+    const ordinary = await login(withoutManage.app);
+    await ordinary
+      .get("/api/guilds/guild-1/exports")
+      .expect(200, []);
+
+    const withManage = setup();
+    (
+      withManage.dependencies.readSignupExports as jest.MockedFunction<
+        WebApiDependencies["readSignupExports"]
+      >
+    ).mockResolvedValue({
+      legacy: {
+        threadId: "legacy-thread",
+        contents: ["legacy"],
+      },
+    });
+    const manager = await login(withManage.app);
+    const response = await manager
+      .get("/api/guilds/guild-1/exports")
+      .expect(200);
+    expect(response.body).toEqual([
+      expect.objectContaining({
+        runKey: "legacy",
+        threadId: "legacy-thread",
+      }),
+    ]);
+  });
 });
 

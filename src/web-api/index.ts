@@ -8,6 +8,7 @@ import {
   DISCORD_SETTINGS,
   PAYOUT_GUILD_IDS,
   SIGNUP_GUILD_IDS,
+  reloadDiscordSettings,
 } from "../config/discord-settings.js";
 import { getGuildSettings } from "../services/guild-settings.service.js";
 import { getPayoutDetails, getPayoutSummary } from "../services/payout.service.js";
@@ -84,6 +85,13 @@ const app = createWebApi({
     }),
     knownGuildIds: await readJoinedGuildIds(discordToken),
     readKnownGuildIds: () => readJoinedGuildIds(discordToken),
+    readGuildScopes: async () => {
+      reloadDiscordSettings();
+      return {
+        payoutGuildIds: [...PAYOUT_GUILD_IDS],
+        signupGuildIds: [...SIGNUP_GUILD_IDS],
+      };
+    },
     payoutGuildIds: [...PAYOUT_GUILD_IDS],
     signupGuildIds: [...SIGNUP_GUILD_IDS],
     readGuildSettings: getGuildSettings,

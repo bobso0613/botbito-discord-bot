@@ -82,8 +82,9 @@ reads `private.key` and `certificate.cert`, or `HTTPS_KEY_FILE` and
 it generates a one-year localhost certificate. Production-style startup uses
 HTTP on loopback for the reverse proxy. `WEB_APP_ORIGIN` enables credentialed
 browser CORS.
-OAuth sessions are server-memory sessions for this foundation and should use a
-shared persistent store before multi-instance deployment.
+OAuth sessions are stored in encrypted files under `private/web-sessions/`.
+This supports restarts of the single web process; multi-instance deployment
+still requires a shared transactional session store.
 
 All dashboard reads are normalized from existing bot services. The optional
 loopback operation boundary in the bot process is enabled only by

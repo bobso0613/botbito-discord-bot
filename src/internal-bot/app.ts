@@ -169,6 +169,8 @@ export const createInternalBotApi = (token: string, client?: Client) => {
   const fingerprints = new Map<string, string>();
   const maximumMemoryOperations = 1_000;
   const operationRetentionMs = 30 * 24 * 60 * 60 * 1_000;
+  const operationPruneIntervalMs = 60 * 60 * 1_000;
+  let lastOperationPruneAt = 0;
   const operationFile = (operationId: string): string =>
     resolve(
       process.cwd(),
@@ -207,6 +209,9 @@ export const createInternalBotApi = (token: string, client?: Client) => {
     }
   };
   const pruneOperations = async (): Promise<void> => {
+    const now = Date.now();
+    if (now - lastOperationPruneAt < operationPruneIntervalMs) return;
+    lastOperationPruneAt = now;
     const directory = resolve(process.cwd(), "private", "web-operations");
     let entries;
     try {
