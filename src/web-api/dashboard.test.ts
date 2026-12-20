@@ -1,8 +1,56 @@
 import { describe, expect, it } from "@jest/globals";
 import type { ExportHistory } from "../types/signup-export.js";
-import { toDashboardExports, toDashboardSummary } from "./dashboard.js";
+import type { SignupSheet } from "../types/signup-sheet.js";
+import {
+  toDashboardExports,
+  toDashboardSignups,
+  toDashboardSummary,
+} from "./dashboard.js";
 
 describe("dashboard mappers", () => {
+  it("includes signup ownership IDs for frontend confirmation decisions", () => {
+    const ownedSlot = {
+      number: 1,
+      role: "Party 1",
+      signupUserId: "user-1",
+      signupDisplayName: "Alice",
+      charNote: null,
+      isTbc: false,
+    };
+    const anonymousSlot = {
+      ...ownedSlot,
+      number: 2,
+      signupUserId: null,
+      signupDisplayName: null,
+    };
+    const signupSheet = {
+      guildId: "guild-1",
+      channelId: "channel-1",
+      title: "Run",
+      organizerId: "organizer",
+      organizerName: "Organizer",
+      organizerAvatarUrl: "",
+      partySizes: [2],
+      slots: [ownedSlot, anonymousSlot],
+      reserves: [],
+      notes: null,
+      thumbnailUrl: null,
+      color: null,
+      instanceType: null,
+      timestamp: null,
+      scheduleTimezone: null,
+      serverTimezone: "GMT+8",
+      messageId: null,
+    } satisfies SignupSheet;
+
+    expect(
+      toDashboardSignups({ "channel-1": signupSheet }).signups[0]?.slots,
+    ).toEqual([
+      expect.objectContaining({ number: 1, signupUserId: "user-1" }),
+      expect.objectContaining({ number: 2, signupUserId: null }),
+    ]);
+  });
+
   it.each([
     ["not-a-number", true, false, true, true],
     ["not-a-number", false, false, false, false],

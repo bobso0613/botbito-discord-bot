@@ -2,11 +2,8 @@ import { jest } from "@jest/globals";
 import request from "supertest";
 import type { GuildSettings } from "../types/discord-settings.js";
 import type { SignupSheet } from "../types/signup-sheet.js";
-import {
-  createGuildRevalidator,
-  createWebApi,
-  type WebApiDependencies,
-} from "./app.js";
+import { createWebApi, type WebApiDependencies } from "./app.js";
+import { createGuildRevalidator } from "./guild-revalidation.js";
 import type { DiscordOAuthClient } from "./oauth.js";
 
 const guildMembership = {
@@ -218,6 +215,66 @@ describe("web API", () => {
 
     await expect(responses).resolves.toHaveLength(6);
     expect(getGuilds).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries guild revalidation after a rejected refresh", async () => {
+    const getGuilds = jest
+      .fn<DiscordOAuthClient["getGuilds"]>()
+      .mockRejectedValueOnce(new Error("OAuth unavailable"))
+      .mockResolvedValueOnce([guildMembership]);
+    const revalidate = createGuildRevalidator(getGuilds);
+
+    await expect(revalidate("session-1", "access-token")).rejects.toThrow(
+      "OAuth unavailable",
+    );
+    await expect(revalidate("session-1", "access-token")).resolves.toEqual([
+      guildMembership,
+    ]);
+    expect(getGuilds).toHaveBeenCalledTimes(2);
+  });
+
+  it("refreshes stale session guild membership before API requests", async () => {
+    const { app, dependencies } = setup();
+    const agent = await login(app);
+    const getGuilds = dependencies.oauth.getGuilds as jest.MockedFunction<
+      DiscordOAuthClient["getGuilds"]
+    >;
+    const refreshedMembership = { ...guildMembership, name: "Refreshed Guild" };
+    getGuilds.mockClear().mockResolvedValueOnce([refreshedMembership]);
+    const dateSpy = jest
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.now() + 61_000);
+
+    try {
+      const response = await agent.get("/api/guilds").expect(200);
+      expect(getGuilds).toHaveBeenCalledWith("access-token");
+      expect(response.body.guilds).toEqual([
+        expect.objectContaining({ name: "Refreshed Guild" }),
+      ]);
+    } finally {
+      dateSpy.mockRestore();
+    }
+  });
+
+  it("returns 401 when stale session guild revalidation fails", async () => {
+    const { app, dependencies } = setup();
+    const agent = await login(app);
+    const getGuilds = dependencies.oauth.getGuilds as jest.MockedFunction<
+      DiscordOAuthClient["getGuilds"]
+    >;
+    getGuilds.mockClear().mockRejectedValueOnce(new Error("OAuth unavailable"));
+    const dateSpy = jest
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.now() + 61_000);
+
+    try {
+      await agent
+        .get("/api/me")
+        .expect(401, { error: "OAUTH_REVALIDATION_FAILED" });
+      expect(getGuilds).toHaveBeenCalledTimes(1);
+    } finally {
+      dateSpy.mockRestore();
+    }
   });
 
   it("rejects callback state replay or mismatch", async () => {

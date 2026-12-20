@@ -26,7 +26,6 @@ import {
 import { createOAuthState, type DiscordOAuthClient } from "./oauth.js";
 import type { DashboardGuildMembership, DashboardUser } from "./types.js";
 import { createGuildRevalidator } from "./guild-revalidation.js";
-export { createGuildRevalidator } from "./guild-revalidation.js";
 import {
   BotOperationUnavailableError,
   type BotOperation,

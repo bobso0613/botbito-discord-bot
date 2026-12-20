@@ -103,6 +103,7 @@ export const toDashboardSignups = (sheets: Record<string, SignupSheet>) => ({
     slots: sheet.slots.map((slot) => ({
       number: slot.number,
       role: slot.role,
+      signupUserId: slot.signupUserId,
       signupDisplayName: slot.signupDisplayName,
       charNote: slot.charNote,
       isTbc: slot.isTbc ?? false,
