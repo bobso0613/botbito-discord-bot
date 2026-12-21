@@ -295,7 +295,7 @@ describe("signup actions service", () => {
       components[0]?.components.map(
         (button) => (button.data as { label?: string }).label,
       ),
-    ).toEqual(["Add", "Remove", "TBC", "Swap"]);
+    ).toEqual(["Add", "Swap", "Remove", "TBC"]);
     expect(
       components[1]?.components.map(
         (button) => (button.data as { label?: string }).label,
