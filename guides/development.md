@@ -80,8 +80,10 @@ and `WEB_SESSION_SECRET`. `BOT_INTERNAL_API_TOKEN` must match the bot process,
 and `WEB_SESSION_SECRET` must contain at least 32 characters. Optional runtime
 settings are `WEB_API_PORT` (default `3001`), `BOT_INTERNAL_URL` (default
 `http://127.0.0.1:3211`), `WEB_APP_ORIGIN`, `HTTPS_KEY_FILE`, and
-`HTTPS_CERT_FILE`. See [Setup and Deployment](setup.md) for the shared `.env`
-configuration. Like the replay parser service,
+`HTTPS_CERT_FILE`. `WEB_APP_ORIGIN` should contain the full post-login
+dashboard URL, including its deployment path; credentialed CORS uses only the
+URL's origin component. See [Setup and Deployment](setup.md) for the shared
+`.env` configuration. Like the replay parser service,
 the `dev:web-api` runtime defaults to HTTPS on localhost port 3001. It first
 reads `private.key` and `certificate.cert`, or `HTTPS_KEY_FILE` and
 `HTTPS_CERT_FILE` when configured. If no files or explicit TLS settings exist,

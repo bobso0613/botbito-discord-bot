@@ -62,8 +62,11 @@ random value for both the bot and web processes. The bot listens only on
 loopback at `BOT_INTERNAL_API_PORT`; set `BOT_INTERNAL_URL` to that loopback
 endpoint for the web process. Configure the Discord OAuth client secret and
 callback URL for the OAuth application, and use a
-32-character-or-longer `WEB_SESSION_SECRET`. `WEB_APP_ORIGIN` is the browser
-origin allowed to make credentialed requests.
+32-character-or-longer `WEB_SESSION_SECRET`. `WEB_APP_ORIGIN` must be an
+absolute URL including its scheme, for example
+`https://example.test/botbito-web/`. The API derives the browser origin from
+that URL for credentialed CORS requests, while login and logout redirects
+retain the full configured URL, including any deployment path.
 
 The web process stores encrypted OAuth sessions under
 `private/web-sessions/`; completed internal operation records are retained
