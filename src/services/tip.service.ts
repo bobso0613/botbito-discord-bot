@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname } from "node:path";
 import { tipFilterChoices } from "../constants/tip.js";
 import type { TipBalances, TipRecord, TipUser } from "../types/tip.js";
+import { resolveProjectPath } from "../utils/project-root.js";
 import { formatTipTimestamp, getTipDateMilliseconds } from "../utils/tip.js";
 import { transferPayoutTip } from "./payout-sheet-export.service.js";
 
@@ -18,7 +19,7 @@ export { getTipClaimableBalance } from "./payout-sheet-export.service.js";
  */
 const getTipLedgerPath = (guildId: string): string => {
   if (!/^\d+$/.test(guildId)) throw new Error("Invalid guild ID.");
-  return resolve(process.cwd(), "private", "tip-ledgers", `${guildId}.json`);
+  return resolveProjectPath("private", "tip-ledgers", `${guildId}.json`);
 };
 
 /**

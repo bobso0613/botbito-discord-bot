@@ -1,4 +1,4 @@
-import "dotenv/config";
+import "./config/env.js";
 import {
   Client,
   Collection,
@@ -71,6 +71,7 @@ import {
 import { DISCORD_SETTINGS } from "./config/discord-settings.js";
 import { logger } from "./utils/logger.js";
 import { createUncaughtDiscordWebSocketErrorHandler } from "./utils/discord-websocket-error.js";
+import { startInternalBotApi } from "./internal-bot/start.js";
 import {
   isUnknownInteractionError,
   replyWithFailureMessage,
@@ -109,6 +110,7 @@ const client = new Client({
     ],
   },
 });
+startInternalBotApi(client);
 process.on(
   "uncaughtException",
   createUncaughtDiscordWebSocketErrorHandler(client),

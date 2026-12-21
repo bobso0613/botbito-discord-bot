@@ -1,16 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname } from "node:path";
 import { reloadDiscordSettings } from "../config/discord-settings.js";
 import {
   COOLDOWN_INSTANCE_TYPES,
   MULTIPLIER_INSTANCE_TYPES,
 } from "../constants/cooldowns.js";
 import type { GuildSettings } from "../types/discord-settings.js";
+import { resolveProjectPath } from "../utils/project-root.js";
 
 /** Returns the private JSON storage path for one guild's schedule settings. */
 const getGuildSettingsPath = (guildId: string): string =>
-  resolve(process.cwd(), "private", "guild-settings", `${guildId}.json`);
+  resolveProjectPath("private", "guild-settings", `${guildId}.json`);
 
 /** Creates the default settings persisted when the bot first joins a guild. */
 const createEmptyGuildSettings = (): GuildSettings => ({
@@ -41,6 +42,11 @@ const readGuildSettings = async (
     throw error;
   }
 };
+
+/** Returns the bot-owned guild settings without permitting web-owned mutations. */
+export const getGuildSettings = async (
+  guildId: string,
+): Promise<GuildSettings | null> => readGuildSettings(guildId);
 
 /** Atomically writes a guild's settings JSON, avoiding partial files on process interruption. */
 const writeGuildSettings = async (
@@ -132,6 +138,14 @@ export const updateGuildCooldownSettings = async (
       "cooldownInstanceTypes" | "multiplierInstanceTypes"
     >,
   ) => void,
+): Promise<void> => {
+  await mutateGuildSettings(guildId, update);
+};
+
+/** Atomically applies one validated guild-settings update and reloads runtime settings. */
+export const updateGuildSettings = async (
+  guildId: string,
+  update: (settings: GuildSettings) => void,
 ): Promise<void> => {
   await mutateGuildSettings(guildId, update);
 };

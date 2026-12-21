@@ -14,18 +14,31 @@
     "docs": "typedoc",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
     "test:coverage": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage",
-    "prepare": "husky"
+    "prepare": "husky",
+    "web-api": "tsx src/web-api/index.ts",
+    "dev:web-api": "tsx watch src/web-api/index.ts",
+    "start:web-api": "node dist/web-api/index.js"
   },
   "dependencies": {
+    "cors": "^2.8.6",
     "discord.js": "^14.16.3",
     "dotenv": "^17.4.2",
-    "googleapis": "^178.0.0"
+    "express": "^5.3.0",
+    "express-session": "^1.19.0",
+    "googleapis": "^178.0.0",
+    "helmet": "^8.3.1",
+    "selfsigned": "^5.5.0"
   },
   "devDependencies": {
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/express-session": "^1.19.0",
     "@types/jest": "^30.0.0",
     "@types/node": "^22.15.30",
+    "@types/supertest": "^6.0.3",
     "husky": "^9.1.7",
     "jest": "^30.4.2",
+    "supertest": "^7.3.2",
     "ts-jest": "^29.4.12",
     "tsx": "^4.19.4",
     "typedoc": "^0.28.20",

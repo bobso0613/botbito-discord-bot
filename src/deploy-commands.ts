@@ -1,4 +1,4 @@
-import "dotenv/config";
+import "./config/env.js";
 import { REST, Routes } from "discord.js";
 import { commands } from "./commands/index.js";
 import { logger } from "./utils/logger.js";

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname } from "node:path";
 import type { Client } from "discord.js";
 import type {
   ExportHistory,
@@ -8,6 +8,7 @@ import type {
   SignupExportResult,
   SignupExportHistoryEntry,
 } from "../types/signup-export.js";
+import { resolveProjectPath } from "../utils/project-root.js";
 import { getExportRosterUserIds } from "../utils/signup-export-roster.js";
 export type {
   RecoveredSignupExport,
@@ -15,6 +16,8 @@ export type {
 } from "../types/signup-export.js";
 
 const exportQueues = new Map<string, Promise<void>>();
+const getGuildExportHistoryPath = (guildId: string): string =>
+  resolveProjectPath("private", "signup-exports", `${guildId}.json`);
 
 /** Reads structured run keys without interpreting legacy migration or older opaque keys. */
 const parseRunKey = (key: string): string[] | null => {
@@ -57,6 +60,11 @@ const readHistory = async (path: string): Promise<ExportHistory> => {
   }
 };
 
+/** Returns persisted export metadata for read-only consumers. */
+export const getGuildSignupExports = async (
+  guildId: string,
+): Promise<ExportHistory> => readHistory(getGuildExportHistoryPath(guildId));
+
 /**
  * Lists unique thread mentions from this guild's saved signup exports for a member.
  * Participation uses stored roster IDs, falling back to roster-only mentions for legacy history.
@@ -75,9 +83,7 @@ export const getCurrentlyVendingThreads = async (
 ): Promise<string[]> => {
   let history: ExportHistory;
   try {
-    history = await readHistory(
-      resolve(process.cwd(), "private", "signup-exports", `${guildId}.json`),
-    );
+    history = await readHistory(getGuildExportHistoryPath(guildId));
   } catch (error) {
     if (error instanceof SyntaxError) return [];
     throw error;
@@ -266,12 +272,7 @@ export const exportSignupRun = async (
     }),
     ...(sheetsSync && { sheetsSync }),
   };
-  const path = resolve(
-    process.cwd(),
-    "private",
-    "signup-exports",
-    `${guildId}.json`,
-  );
+  const path = getGuildExportHistoryPath(guildId);
   let result: SignupExportResult = { created: false, threadId: null };
   const previous = exportQueues.get(guildId) ?? Promise.resolve();
   const operation = previous.then(async () => {
@@ -350,12 +351,7 @@ export const withSignupExportHistory = async <Result>(
 ): Promise<Result> => {
   const previous = exportQueues.get(guildId) ?? Promise.resolve();
   const operation = previous.then(async () => {
-    const path = resolve(
-      process.cwd(),
-      "private",
-      "signup-exports",
-      `${guildId}.json`,
-    );
+    const path = getGuildExportHistoryPath(guildId);
     const history = await readHistory(path);
     const matches = Object.values(history).filter(
       (entry) => entry.threadId === threadId,
@@ -384,9 +380,7 @@ export const getSignupExportOrganizerId = async (
 ): Promise<string | null> => {
   const previous = exportQueues.get(guildId) ?? Promise.resolve();
   const operation = previous.then(async () => {
-    const history = await readHistory(
-      resolve(process.cwd(), "private", "signup-exports", `${guildId}.json`),
-    );
+    const history = await readHistory(getGuildExportHistoryPath(guildId));
     const matches = Object.values(history).filter(
       (entry) => entry.threadId === threadId,
     );
@@ -409,9 +403,7 @@ export const getSignupExportFinalization = async (
 ): Promise<SignupExportHistoryEntry["shareFinalization"]> => {
   const previous = exportQueues.get(guildId) ?? Promise.resolve();
   const operation = previous.then(async () => {
-    const history = await readHistory(
-      resolve(process.cwd(), "private", "signup-exports", `${guildId}.json`),
-    );
+    const history = await readHistory(getGuildExportHistoryPath(guildId));
     const matches = Object.values(history).filter(
       (entry) => entry.threadId === threadId,
     );

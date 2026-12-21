@@ -16,8 +16,12 @@ module.exports = {
   collectCoverage: false,
   collectCoverageFrom: [
     "src/{commands,services,templates,utils}/**/*.ts",
+    "src/internal-bot/**/*.ts",
+    "src/web-api/**/*.ts",
     "!src/**/*.test.ts",
     "!src/**/*.d.ts",
+    "!src/internal-bot/start.ts",
+    "!src/web-api/index.ts",
   ],
   coverageDirectory: "coverage",
   coverageReporters: ["text", "text-summary", "html", "lcov"],

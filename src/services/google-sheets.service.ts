@@ -8,6 +8,7 @@ import type {
   GoogleServiceAccountCredentials,
   SheetRow,
 } from "../types/google-sheets.js";
+import { resolveProjectPath } from "../utils/project-root.js";
 
 export type { SheetRow } from "../types/google-sheets.js";
 
@@ -44,7 +45,7 @@ const getSheetsClient = async (
   }
 
   const credentials = await loadGoogleServiceAccountCredentials(
-    process.env.GOOGLE_APPLICATION_CREDENTIALS,
+    resolveProjectPath(process.env.GOOGLE_APPLICATION_CREDENTIALS),
   );
   const auth = new google.auth.GoogleAuth({
     credentials,
