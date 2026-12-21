@@ -13,6 +13,7 @@ import { dirname, resolve } from "node:path";
 import helmet from "helmet";
 import type { Client } from "discord.js";
 import { logger } from "../utils/logger.js";
+import { resolveProjectPath } from "../utils/project-root.js";
 import {
   executeGuildSettingsOperation,
   executeSignupOperation,
@@ -168,9 +169,10 @@ export const createInternalBotApi = (token: string, client?: Client) => {
   const maximumMemoryOperations = 1_000;
   const operationRetentionMs = 30 * 24 * 60 * 60 * 1_000;
   const operationPruneIntervalMs = 60 * 60 * 1_000;
+  const operationsDirectory = resolveProjectPath("private", "web-operations");
   let lastOperationPruneAt = 0;
   const operationFile = (operationId: string): string =>
-    resolve(process.cwd(), "private", "web-operations", `${operationId}.json`);
+    resolve(operationsDirectory, `${operationId}.json`);
   const storeOperation = async (
     operationId: string,
     value: Record<string, unknown>,
@@ -205,10 +207,9 @@ export const createInternalBotApi = (token: string, client?: Client) => {
     const now = Date.now();
     if (now - lastOperationPruneAt < operationPruneIntervalMs) return;
     lastOperationPruneAt = now;
-    const directory = resolve(process.cwd(), "private", "web-operations");
     let entries;
     try {
-      entries = await readdir(directory, { withFileTypes: true });
+      entries = await readdir(operationsDirectory, { withFileTypes: true });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
       throw error;
@@ -218,7 +219,7 @@ export const createInternalBotApi = (token: string, client?: Client) => {
       entries
         .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
         .map(async (entry) => {
-          const file = resolve(directory, entry.name);
+          const file = resolve(operationsDirectory, entry.name);
           if ((await stat(file)).mtimeMs <= cutoff) {
             await rm(file, { force: true });
           }
