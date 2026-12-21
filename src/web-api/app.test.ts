@@ -176,6 +176,22 @@ describe("web API", () => {
     await request(app).get("/api/guilds").expect(401);
   });
 
+  it("uses the URL origin for CORS while retaining the dashboard path for redirects", async () => {
+    const { dependencies } = setup();
+    const app = createWebApi({
+      sessionSecret: "a-session-secret-with-at-least-32-characters",
+      secureCookies: false,
+      appOrigin: "https://botbito.example/dashboard/",
+      dependencies,
+    });
+
+    await request(app)
+      .get("/api/me")
+      .set("Origin", "https://botbito.example")
+      .expect("Access-Control-Allow-Origin", "https://botbito.example")
+      .expect(401);
+  });
+
   it("completes OAuth and returns normalized current-user and guild data", async () => {
     const { app } = setup();
     const agent = await login(app);

@@ -238,7 +238,7 @@ export const createWebApi = (options: WebApiOptions) => {
   if (options.appOrigin) {
     app.use(
       cors({
-        origin: options.appOrigin,
+        origin: new URL(options.appOrigin).origin,
         credentials: true,
       }),
     );
