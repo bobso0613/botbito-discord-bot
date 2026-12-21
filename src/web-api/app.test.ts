@@ -196,20 +196,23 @@ describe("web API", () => {
       .expect("location", "https://botbito.example/dashboard/");
   });
 
-  it("requires the app origin to be an absolute URL", () => {
-    const { dependencies } = setup();
+  it.each(["botbito.example", "localhost:5173"])(
+    "requires the app origin to be an absolute HTTP(S) URL: %s",
+    (appOrigin) => {
+      const { dependencies } = setup();
 
-    expect(() =>
-      createWebApi({
-        sessionSecret: "a-session-secret-with-at-least-32-characters",
-        secureCookies: false,
-        appOrigin: "botbito.example",
-        dependencies,
-      }),
-    ).toThrow(
-      "WEB_APP_ORIGIN must be an absolute URL (e.g. https://host/path/)",
-    );
-  });
+      expect(() =>
+        createWebApi({
+          sessionSecret: "a-session-secret-with-at-least-32-characters",
+          secureCookies: false,
+          appOrigin,
+          dependencies,
+        }),
+      ).toThrow(
+        "WEB_APP_ORIGIN must be an absolute URL (e.g. https://host/path/)",
+      );
+    },
+  );
 
   it("completes OAuth and returns normalized current-user and guild data", async () => {
     const { app } = setup();

@@ -134,6 +134,14 @@ export const createWebApi = (options: WebApiOptions) => {
         { cause: error },
       );
     }
+    if (
+      appOriginUrl.protocol !== "https:" &&
+      appOriginUrl.protocol !== "http:"
+    ) {
+      throw new TypeError(
+        "WEB_APP_ORIGIN must be an absolute URL (e.g. https://host/path/)",
+      );
+    }
   }
 
   const app = express();
