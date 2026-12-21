@@ -65,6 +65,17 @@ export const saveSignupSheet = async (sheet: SignupSheet): Promise<void> => {
   });
 };
 
+/** Atomically creates a channel signup sheet only when no sheet already exists. */
+export const createSignupSheet = async (sheet: SignupSheet): Promise<boolean> => {
+  let created = false;
+  await mutateGuildSheets(sheet.guildId, (sheets) => {
+    if (sheets[sheet.channelId]) return false;
+    sheets[sheet.channelId] = sheet;
+    created = true;
+  });
+  return created;
+};
+
 /**
  * Atomically mutates a channel's signup sheet inside a queued critical section.
  * Reads the latest sheets, applies `mutate` to a clone of the channel's sheet,

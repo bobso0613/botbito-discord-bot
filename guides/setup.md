@@ -46,9 +46,35 @@ GOOGLE_SHEETS_ID=
 PEPEMONEYRAIN_EMOJI_ID=
 MODE=DEV
 ENABLE_GUILD_SCHEDULE_ANNOUNCEMENTS=false
+BOT_INTERNAL_API_TOKEN=
+BOT_INTERNAL_API_PORT=3211
+BOT_INTERNAL_URL=http://127.0.0.1:3211
+DISCORD_CLIENT_SECRET=
+DISCORD_OAUTH_REDIRECT_URI=
+WEB_SESSION_SECRET=
+WEB_APP_ORIGIN=
 ```
 
 `GOOGLE_APPLICATION_CREDENTIALS` must point to a Google service-account JSON file. Store that file under `private/`; the directory is excluded from Git. `GOOGLE_SHEETS_ID` selects the spreadsheet. Grant the service account's `client_email` Editor access for export synchronization; Viewer access only supports payout reads.
+
+When deploying the dashboard API, `BOT_INTERNAL_API_TOKEN` must have the same
+random value for both the bot and web processes. The bot listens only on
+loopback at `BOT_INTERNAL_API_PORT`; set `BOT_INTERNAL_URL` to that loopback
+endpoint for the web process. Configure the Discord OAuth client secret and
+callback URL for the OAuth application, and use a
+32-character-or-longer `WEB_SESSION_SECRET`. `WEB_APP_ORIGIN` is the browser
+origin allowed to make credentialed requests.
+
+The web process stores encrypted OAuth sessions under
+`private/web-sessions/`; completed internal operation records are retained
+under `private/web-operations/`. Keep both directories on persistent storage,
+restrict access to the service account, and back them up only with the same
+security controls as the bot's other private data. Production must run the bot
+and web API as separate long-lived processes behind a reverse proxy.
+
+Upgrade note: the switch from SHA-256 to HKDF for deriving the web-session
+encryption key invalidates sessions saved by earlier versions. Every dashboard
+user must sign in again once after this version is deployed.
 
 Set `PEPEMONEYRAIN_EMOJI_ID` to the custom animated Discord emoji ID used beside the Claimable payout balance. Use the emoji ID available in the Discord server where the bot is running.
 

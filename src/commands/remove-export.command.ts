@@ -180,7 +180,7 @@ interface RemovalResult {
   historySaveFailed: boolean;
 }
 
-const removeExport = async (
+export const removeExport = async (
   interaction: ChatInputCommandInteraction,
 ): Promise<RemovalResult> =>
   queuePayoutSheetOperation(async () => {
@@ -234,7 +234,7 @@ const removeExport = async (
     );
   });
 
-const notifyRemoval = async (
+export const notifyRemoval = async (
   interaction: ChatInputCommandInteraction,
   result: RemovalResult,
 ): Promise<void> => {

@@ -406,7 +406,7 @@ const rollbackRosterChanges = async (
   return errors;
 };
 
-const editRoster = async (
+export const editRoster = async (
   thread: ThreadChannel,
   starter: Message,
   botId: string,
@@ -485,7 +485,7 @@ export const canEditShare = (
   isPayoutManager: boolean,
 ): boolean => isPayoutManager || organizerId === userId;
 
-const requireShareEditor = async (
+export const requireShareEditor = async (
   guildId: string,
   threadId: string,
   userId: string,

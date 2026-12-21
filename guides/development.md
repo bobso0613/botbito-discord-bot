@@ -61,6 +61,9 @@ src/
 - `npm run dev` runs the bot with `tsx watch`.
 - `npm run build` compiles TypeScript to `dist/`.
 - `npm start` runs the compiled bot.
+- `npm run dev:web-api` runs the dashboard API from `src/web-api/index.ts`.
+  Keep the gateway bot entrypoint at `src/index.ts`.
+- `npm run start:web-api` runs the compiled API from `dist/web-api/index.js`.
 - `npm run deploy-commands` registers `/help`, `/mysched`, and `/mycooldowns` globally and guild-specific payout and schedule commands in their configured guilds. After merging the combined payout-guild `/set` command, run this once to replace command registrations and remove any previously published global `/set`.
 - `npm test` runs the Jest unit tests.
 - `npm run test:coverage` runs Jest with coverage output for payout services and utilities.
@@ -69,6 +72,32 @@ src/
 - (On hosting) `nohup /opt/cpanel/ea-nodejs22/bin/node index.js & disown`
 
 Ensure `.env`, `private/discord_settings.json`, `private/guild_schedule_settings.json`, the relevant `private/guild-settings/<guild-id>.json` files, and the Google service-account JSON are present before starting the bot.
+
+The dashboard API additionally requires `DISCORD_CLIENT_ID`,
+`DISCORD_CLIENT_SECRET`, `DISCORD_OAUTH_REDIRECT_URI`, and a
+32-character-or-longer `WEB_SESSION_SECRET`. Like the replay parser service,
+the `dev:web-api` runtime defaults to HTTPS on localhost port 3001. It first
+reads `private.key` and `certificate.cert`, or `HTTPS_KEY_FILE` and
+`HTTPS_CERT_FILE` when configured. If no files or explicit TLS settings exist,
+it generates a one-year localhost certificate. Production-style startup uses
+HTTP on loopback for the reverse proxy. `WEB_APP_ORIGIN` enables credentialed
+browser CORS.
+OAuth sessions are stored in encrypted files under `private/web-sessions/`.
+This supports restarts of the single web process; multi-instance deployment
+still requires a shared transactional session store.
+
+All dashboard reads are normalized from existing bot services. The optional
+loopback operation boundary in the bot process is enabled only by
+`BOT_INTERNAL_API_TOKEN` (default port 3211). Authenticated web mutations are
+executed there through the Discord client and existing bot services; the web
+process never writes bot-owned JSON or Google Sheets state directly. Signup,
+export, payout-thread, payout-release, and administrator-setting operations
+must preserve the matching Discord channel, thread, embed, and DM side effects.
+The dashboard aggregate includes personal and guild payout statistics. Its
+independently fetchable sections are
+`GET /api/guilds/:guildId/dashboard/{summary,payouts,signups,exports,stats,settings}`;
+the `settings` section and aggregate return 404 `GUILD_SETTINGS_NOT_FOUND`
+when the guild has not been initialized.
 
 ## Git Hooks 🪝
 
