@@ -73,6 +73,9 @@ export interface WebApiDependencies {
   botOperations: BotOperationClient;
 }
 
+export const WEB_APP_ORIGIN_ERROR_MESSAGE =
+  "WEB_APP_ORIGIN must be an absolute URL (e.g. https://host/path/)";
+
 export interface WebApiOptions {
   sessionSecret: string;
   secureCookies: boolean;
@@ -124,6 +127,21 @@ const cacheReader = <T>(
 
 /** Builds the dashboard API; no route in this module writes bot-owned JSON. */
 export const createWebApi = (options: WebApiOptions) => {
+  let appOriginUrl: URL | undefined;
+  if (options.appOrigin) {
+    try {
+      appOriginUrl = new URL(options.appOrigin);
+    } catch (error) {
+      throw new TypeError(WEB_APP_ORIGIN_ERROR_MESSAGE, { cause: error });
+    }
+    if (
+      appOriginUrl.protocol !== "https:" &&
+      appOriginUrl.protocol !== "http:"
+    ) {
+      throw new TypeError(WEB_APP_ORIGIN_ERROR_MESSAGE);
+    }
+  }
+
   const app = express();
   const knownGuildIds = new Set(options.dependencies.knownGuildIds);
   const payoutGuildIds = new Set(
@@ -235,10 +253,10 @@ export const createWebApi = (options: WebApiOptions) => {
     next();
   });
   app.use(helmet());
-  if (options.appOrigin) {
+  if (appOriginUrl) {
     app.use(
       cors({
-        origin: options.appOrigin,
+        origin: appOriginUrl.origin,
         credentials: true,
       }),
     );

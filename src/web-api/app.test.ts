@@ -2,7 +2,11 @@ import { jest } from "@jest/globals";
 import request from "supertest";
 import type { GuildSettings } from "../types/discord-settings.js";
 import type { SignupSheet } from "../types/signup-sheet.js";
-import { createWebApi, type WebApiDependencies } from "./app.js";
+import {
+  createWebApi,
+  WEB_APP_ORIGIN_ERROR_MESSAGE,
+  type WebApiDependencies,
+} from "./app.js";
 import { createGuildRevalidator } from "./guild-revalidation.js";
 import type { DiscordOAuthClient } from "./oauth.js";
 
@@ -175,6 +179,42 @@ describe("web API", () => {
     await request(app).get("/api/me").expect(401);
     await request(app).get("/api/guilds").expect(401);
   });
+
+  it("uses the URL origin for CORS while retaining the dashboard path for redirects", async () => {
+    const { dependencies } = setup();
+    const app = createWebApi({
+      sessionSecret: "a-session-secret-with-at-least-32-characters",
+      secureCookies: false,
+      appOrigin: "https://botbito.example/dashboard/",
+      dependencies,
+    });
+
+    await request(app)
+      .get("/api/me")
+      .set("Origin", "https://botbito.example")
+      .expect("Access-Control-Allow-Origin", "https://botbito.example")
+      .expect(401);
+    await request(app)
+      .get("/auth/logout")
+      .expect(302)
+      .expect("location", "https://botbito.example/dashboard/");
+  });
+
+  it.each(["botbito.example", "localhost:5173"])(
+    "requires the app origin to be an absolute HTTP(S) URL: %s",
+    (appOrigin) => {
+      const { dependencies } = setup();
+
+      expect(() =>
+        createWebApi({
+          sessionSecret: "a-session-secret-with-at-least-32-characters",
+          secureCookies: false,
+          appOrigin,
+          dependencies,
+        }),
+      ).toThrow(WEB_APP_ORIGIN_ERROR_MESSAGE);
+    },
+  );
 
   it("completes OAuth and returns normalized current-user and guild data", async () => {
     const { app } = setup();
