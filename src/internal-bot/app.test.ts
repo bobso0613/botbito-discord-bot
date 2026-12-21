@@ -7,7 +7,8 @@ import {
   it,
   jest,
 } from "@jest/globals";
-import { mkdtemp, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Client } from "discord.js";
@@ -44,6 +45,15 @@ jest.unstable_mockModule("../utils/logger.js", () => ({
     warn: jest.fn(),
     error: jest.fn(),
   },
+}));
+
+const temporaryWorkingDirectory = join(
+  tmpdir(),
+  `botbito-internal-api-${randomUUID()}`,
+);
+jest.unstable_mockModule("../utils/project-root.js", () => ({
+  resolveProjectPath: (...segments: string[]) =>
+    join(temporaryWorkingDirectory, ...segments),
 }));
 
 const { createInternalBotApi } = await import("./app.js");
@@ -95,18 +105,11 @@ const readyClient = {
 const withToken = (requestBuilder: request.Test) =>
   requestBuilder.set("authorization", "Bearer private-token");
 
-const originalWorkingDirectory = process.cwd();
-let temporaryWorkingDirectory: string;
-
 beforeAll(async () => {
-  temporaryWorkingDirectory = await mkdtemp(
-    join(tmpdir(), "botbito-internal-api-"),
-  );
-  process.chdir(temporaryWorkingDirectory);
+  await mkdir(temporaryWorkingDirectory, { recursive: true });
 });
 
 afterAll(async () => {
-  process.chdir(originalWorkingDirectory);
   await rm(temporaryWorkingDirectory, { recursive: true, force: true });
 });
 

@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname } from "node:path";
 import type { SignupSheet } from "../types/signup-sheet.js";
+import { resolveProjectPath } from "../utils/project-root.js";
 
 const getGuildStoragePath = (guildId: string): string =>
-  resolve(process.cwd(), "private", "signup-sheets", `${guildId}.json`);
+  resolveProjectPath("private", "signup-sheets", `${guildId}.json`);
 
 type SignupSheets = Record<string, SignupSheet>;
 // Serializes reads-then-writes per guild so concurrent saves/deletes for different channels don't clobber each other.
@@ -66,7 +67,9 @@ export const saveSignupSheet = async (sheet: SignupSheet): Promise<void> => {
 };
 
 /** Atomically creates a channel signup sheet only when no sheet already exists. */
-export const createSignupSheet = async (sheet: SignupSheet): Promise<boolean> => {
+export const createSignupSheet = async (
+  sheet: SignupSheet,
+): Promise<boolean> => {
   let created = false;
   await mutateGuildSheets(sheet.guildId, (sheets) => {
     if (sheets[sheet.channelId]) return false;

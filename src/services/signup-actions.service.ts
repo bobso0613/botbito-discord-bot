@@ -88,16 +88,16 @@ export const buildSignupSheetComponents =
         .setLabel("Add")
         .setStyle(ButtonStyle.Success),
       new ButtonBuilder()
+        .setCustomId(SIGNUP_SWAP_BUTTON_ID)
+        .setLabel("Swap")
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
         .setCustomId(SIGNUP_REMOVE_BUTTON_ID)
         .setLabel("Remove")
         .setStyle(ButtonStyle.Danger),
       new ButtonBuilder()
         .setCustomId(SIGNUP_TBC_BUTTON_ID)
         .setLabel("TBC")
-        .setStyle(ButtonStyle.Primary),
-      new ButtonBuilder()
-        .setCustomId(SIGNUP_SWAP_BUTTON_ID)
-        .setLabel("Swap")
         .setStyle(ButtonStyle.Primary),
     ),
     new ActionRowBuilder<ButtonBuilder>().addComponents(

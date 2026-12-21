@@ -70,12 +70,18 @@ src/
 - `npm run docs` generates TypeDoc HTML reference pages in `docs/`.
 - (On hosting before running script) `/opt/cpanel/ea-nodejs22/bin/node deploy-commands.js`
 - (On hosting) `nohup /opt/cpanel/ea-nodejs22/bin/node index.js & disown`
+- (On hosting - web-api) `cd web-api` then `nohup /opt/cpanel/ea-nodejs22/bin/node index.js & disown`. Configure the required web API environment variables described below on the host.
 
-Ensure `.env`, `private/discord_settings.json`, `private/guild_schedule_settings.json`, the relevant `private/guild-settings/<guild-id>.json` files, and the Google service-account JSON are present before starting the bot.
+Ensure `.env`, `private/discord_settings.json`, `private/guild_schedule_settings.json`, the relevant `private/guild-settings/<guild-id>.json` files, and the Google service-account JSON are present before starting the bot. The web API resolves these files from the project root, so its `private/` directory must remain at that root rather than under `web-api/`.
 
-The dashboard API additionally requires `DISCORD_CLIENT_ID`,
-`DISCORD_CLIENT_SECRET`, `DISCORD_OAUTH_REDIRECT_URI`, and a
-32-character-or-longer `WEB_SESSION_SECRET`. Like the replay parser service,
+The dashboard API requires `DISCORD_TOKEN`, `DISCORD_CLIENT_ID`,
+`DISCORD_CLIENT_SECRET`, `DISCORD_OAUTH_REDIRECT_URI`, `BOT_INTERNAL_API_TOKEN`,
+and `WEB_SESSION_SECRET`. `BOT_INTERNAL_API_TOKEN` must match the bot process,
+and `WEB_SESSION_SECRET` must contain at least 32 characters. Optional runtime
+settings are `WEB_API_PORT` (default `3001`), `BOT_INTERNAL_URL` (default
+`http://127.0.0.1:3211`), `WEB_APP_ORIGIN`, `HTTPS_KEY_FILE`, and
+`HTTPS_CERT_FILE`. See [Setup and Deployment](setup.md) for the shared `.env`
+configuration. Like the replay parser service,
 the `dev:web-api` runtime defaults to HTTPS on localhost port 3001. It first
 reads `private.key` and `certificate.cert`, or `HTTPS_KEY_FILE` and
 `HTTPS_CERT_FILE` when configured. If no files or explicit TLS settings exist,

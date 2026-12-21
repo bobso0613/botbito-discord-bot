@@ -38,7 +38,7 @@ Channel-scoped signup sheets (created with `/newrun`) provide an interactive par
   - `/next`: Shift the schedule for a fresh run and clear the roster, then post a public notice with the Discord-formatted timestamp.
   - `/last`, `/show`, `/s`: Re-post the channel's current signup sheet embed.
 - **Interactive Action Buttons**: Every published sheet embed includes two rows of interactive action buttons:
-  - **Row 1**: `Add` (Success), `Remove` (Danger), `TBC` (Primary), `Swap` (Primary)
+  - **Row 1**: `Add` (Success), `Swap` (Primary), `Remove` (Danger), `TBC` (Primary)
   - **Row 2**: `Char` (Success), `Remove Char` (Danger), `Schedule` (Secondary), `Command List` (Secondary)
   - Export through `/export`, which accepts the required `first-vendor-name` option. Use `/show` to refresh an older sheet and remove its obsolete Export button after updating the bot.
 

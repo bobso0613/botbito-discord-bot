@@ -55,7 +55,7 @@ WEB_SESSION_SECRET=
 WEB_APP_ORIGIN=
 ```
 
-`GOOGLE_APPLICATION_CREDENTIALS` must point to a Google service-account JSON file. Store that file under `private/`; the directory is excluded from Git. `GOOGLE_SHEETS_ID` selects the spreadsheet. Grant the service account's `client_email` Editor access for export synchronization; Viewer access only supports payout reads.
+`GOOGLE_APPLICATION_CREDENTIALS` must point to a Google service-account JSON file. Relative credential paths resolve from the project root, regardless of the process working directory. Store that file under `private/`; the directory is excluded from Git. `GOOGLE_SHEETS_ID` selects the spreadsheet. Grant the service account's `client_email` Editor access for export synchronization; Viewer access only supports payout reads.
 
 When deploying the dashboard API, `BOT_INTERNAL_API_TOKEN` must have the same
 random value for both the bot and web processes. The bot listens only on
