@@ -70,7 +70,7 @@ src/
 - `npm run docs` generates TypeDoc HTML reference pages in `docs/`.
 - (On hosting before running script) `/opt/cpanel/ea-nodejs22/bin/node deploy-commands.js`
 - (On hosting) `nohup /opt/cpanel/ea-nodejs22/bin/node index.js & disown`
-- (On hosting - web-api) `nohup /opt/cpanel/ea-nodejs22/bin/node ./web-api/index.js & disown`
+- (On hosting - web-api) `nohup /opt/cpanel/ea-nodejs22/bin/node ./web-api/index.js & disown`. Ensure `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_OAUTH_REDIRECT_URI`, and `WEB_SESSION_SECRET` are configured on the host.
 
 Ensure `.env`, `private/discord_settings.json`, `private/guild_schedule_settings.json`, the relevant `private/guild-settings/<guild-id>.json` files, and the Google service-account JSON are present before starting the bot.
 
