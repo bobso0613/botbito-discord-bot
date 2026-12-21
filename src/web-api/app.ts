@@ -73,6 +73,9 @@ export interface WebApiDependencies {
   botOperations: BotOperationClient;
 }
 
+export const WEB_APP_ORIGIN_ERROR_MESSAGE =
+  "WEB_APP_ORIGIN must be an absolute URL (e.g. https://host/path/)";
+
 export interface WebApiOptions {
   sessionSecret: string;
   secureCookies: boolean;
@@ -129,18 +132,13 @@ export const createWebApi = (options: WebApiOptions) => {
     try {
       appOriginUrl = new URL(options.appOrigin);
     } catch (error) {
-      throw new TypeError(
-        "WEB_APP_ORIGIN must be an absolute URL (e.g. https://host/path/)",
-        { cause: error },
-      );
+      throw new TypeError(WEB_APP_ORIGIN_ERROR_MESSAGE, { cause: error });
     }
     if (
       appOriginUrl.protocol !== "https:" &&
       appOriginUrl.protocol !== "http:"
     ) {
-      throw new TypeError(
-        "WEB_APP_ORIGIN must be an absolute URL (e.g. https://host/path/)",
-      );
+      throw new TypeError(WEB_APP_ORIGIN_ERROR_MESSAGE);
     }
   }
 

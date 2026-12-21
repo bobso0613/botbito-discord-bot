@@ -2,7 +2,11 @@ import { jest } from "@jest/globals";
 import request from "supertest";
 import type { GuildSettings } from "../types/discord-settings.js";
 import type { SignupSheet } from "../types/signup-sheet.js";
-import { createWebApi, type WebApiDependencies } from "./app.js";
+import {
+  createWebApi,
+  WEB_APP_ORIGIN_ERROR_MESSAGE,
+  type WebApiDependencies,
+} from "./app.js";
 import { createGuildRevalidator } from "./guild-revalidation.js";
 import type { DiscordOAuthClient } from "./oauth.js";
 
@@ -208,9 +212,7 @@ describe("web API", () => {
           appOrigin,
           dependencies,
         }),
-      ).toThrow(
-        "WEB_APP_ORIGIN must be an absolute URL (e.g. https://host/path/)",
-      );
+      ).toThrow(WEB_APP_ORIGIN_ERROR_MESSAGE);
     },
   );
 
