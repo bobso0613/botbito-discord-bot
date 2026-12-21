@@ -1,16 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname } from "node:path";
 import { reloadDiscordSettings } from "../config/discord-settings.js";
 import {
   COOLDOWN_INSTANCE_TYPES,
   MULTIPLIER_INSTANCE_TYPES,
 } from "../constants/cooldowns.js";
 import type { GuildSettings } from "../types/discord-settings.js";
+import { resolveProjectPath } from "../utils/project-root.js";
 
 /** Returns the private JSON storage path for one guild's schedule settings. */
 const getGuildSettingsPath = (guildId: string): string =>
-  resolve(process.cwd(), "private", "guild-settings", `${guildId}.json`);
+  resolveProjectPath("private", "guild-settings", `${guildId}.json`);
 
 /** Creates the default settings persisted when the bot first joins a guild. */
 const createEmptyGuildSettings = (): GuildSettings => ({

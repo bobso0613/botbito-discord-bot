@@ -20,6 +20,9 @@ jest.unstable_mockModule("node:fs", () => ({
         : settings,
     ),
 }));
+jest.unstable_mockModule("../utils/project-root.js", () => ({
+  resolveProjectPath: (...segments: string[]) => segments.join("/"),
+}));
 
 const { DISCORD_SETTINGS, reloadDiscordSettings } =
   await import("./discord-settings.js");

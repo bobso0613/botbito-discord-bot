@@ -1,25 +1,20 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import type {
   DiscordSettings,
   GuildSettings,
 } from "../types/discord-settings.js";
+import { resolveProjectPath } from "../utils/project-root.js";
 import {
   COOLDOWN_INSTANCE_TYPES,
   MULTIPLIER_INSTANCE_TYPES,
 } from "../constants/cooldowns.js";
 
-const settingsPath = resolve(process.cwd(), "private", "discord_settings.json");
-const guildScheduleSettingsPath = resolve(
-  process.cwd(),
+const settingsPath = resolveProjectPath("private", "discord_settings.json");
+const guildScheduleSettingsPath = resolveProjectPath(
   "private",
   "guild_schedule_settings.json",
 );
-const guildSettingsDirectory = resolve(
-  process.cwd(),
-  "private",
-  "guild-settings",
-);
+const guildSettingsDirectory = resolveProjectPath("private", "guild-settings");
 const loadDiscordSettings = (): DiscordSettings => {
   const settings = JSON.parse(readFileSync(settingsPath, "utf8")) as Pick<
     Partial<DiscordSettings>,
@@ -37,7 +32,10 @@ const loadDiscordSettings = (): DiscordSettings => {
       .map((entry) => [
         entry.name.slice(0, -".json".length),
         JSON.parse(
-          readFileSync(resolve(guildSettingsDirectory, entry.name), "utf8"),
+          readFileSync(
+            resolveProjectPath("private", "guild-settings", entry.name),
+            "utf8",
+          ),
         ) as Partial<GuildSettings>,
       ]),
   );
