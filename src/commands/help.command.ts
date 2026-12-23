@@ -9,83 +9,13 @@ import {
   type ChatInputCommandInteraction,
 } from "discord.js";
 import { COMMAND_GUIDE } from "../constants/index.js";
+import {
+  CATEGORY_BY_COMMAND_NAME,
+  CATEGORY_ORDER,
+} from "../constants/command-guide.js";
 import type { Command } from "../types/command.js";
 
 export type HelpInteraction = ChatInputCommandInteraction | ButtonInteraction;
-
-/** Groups a command name to a section heading for the compact full-guide overview. */
-const CATEGORY_BY_COMMAND_NAME: Record<string, string> = {
-  "/payout": "Payout",
-  "/releaseshare": "Payout",
-  "/tip give": "Tips",
-  "/tip show": "Tips",
-  "/payoutsummary": "Payout",
-  "/stats": "Payout",
-  "/changesharevendor": "Payout",
-  "/changeshareparticipants": "Payout",
-  "/resyncexport": "Payout",
-  "/removeexport": "Payout",
-  "/set share status": "Payout",
-  "/sendsharenotification": "Payout",
-  "/set notification setting": "Info",
-  "/export": "Payout",
-  "/guildsched": "Schedule",
-  "/mysched": "Schedule",
-  "/mycooldowns": "Schedule",
-  "/guildsetting show": "Administration",
-  "/guildsetting set payout-channel-id": "Payout",
-  "/guildsetting set tracked-category": "Administration",
-  "/guildsetting set excluded-channels": "Administration",
-  "/guildsetting set schedule-channels": "Administration",
-  "/guildsetting set role-restricted-channels": "Administration",
-  "/guildsetting clear tracked-category": "Administration",
-  "/guildsetting clear excluded-channels": "Administration",
-  "/guildsetting clear schedule-channels": "Administration",
-  "/guildsetting clear role-restricted-channels": "Administration",
-  "/guildsetting set cooldown-instance-types": "Cooldown",
-  "/guildsetting set multiplier-instance-types": "Cooldown",
-  "/guildsetting clear cooldown-instance-types": "Cooldown",
-  "/guildsetting clear multiplier-instance-types": "Cooldown",
-  "/guildsetting remove cooldown-instance-type": "Cooldown",
-  "/help": "Info",
-  "/newrun": "Signup Sheet",
-  "/change all": "Signup Sheet",
-  "/change roster": "Signup Sheet",
-  "/change position": "Signup Sheet",
-  "/name": "Signup Sheet",
-  "/note": "Signup Sheet",
-  "/setpic": "Signup Sheet",
-  "/color": "Signup Sheet",
-  "/setservertimezone": "Signup Sheet",
-  "/setinstancetype": "Signup Sheet",
-  "/clear": "Signup Sheet",
-  "/swaporganizer": "Signup Sheet",
-  "/show": "Signup Sheet",
-  "/add": "Signup Roster",
-  "/remove": "Signup Roster",
-  "/swap": "Signup Roster",
-  "/charnote": "Signup Roster",
-  "/removecharnote": "Signup Roster",
-  "/tbc": "Signup Roster",
-  "/removetbc": "Signup Roster",
-  "/ping": "Signup Roster",
-  "/postpone": "Signup Schedule",
-  "/next": "Signup Schedule",
-  "/gonow": "Signup Schedule",
-  "/sdt": "Signup Schedule",
-  "/when": "Signup Schedule",
-};
-const CATEGORY_ORDER = [
-  "Payout",
-  "Tips",
-  "Schedule",
-  "Administration",
-  "Cooldown",
-  "Signup Roster",
-  "Signup Schedule",
-  "Signup Sheet",
-  "Info",
-];
 
 /**
  * Sends a private command guide for a slash-command or button interaction.

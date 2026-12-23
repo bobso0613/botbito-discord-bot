@@ -44,6 +44,7 @@ import {
   toDashboardStats,
   toDashboardSummary,
 } from "./dashboard.js";
+import { getCommandCategories } from "../constants/command-guide.js";
 
 export interface WebApiDependencies {
   oauth: DiscordOAuthClient;
@@ -239,7 +240,7 @@ export const createWebApi = (options: WebApiOptions) => {
         `status=${status}`,
         `httpStatus=${response.statusCode}`,
         `durationMs=${Date.now() - startedAt}`,
-        ...(request.params.guildId
+        ...(request.params?.guildId
           ? [`guildId=${request.params.guildId}`]
           : []),
         ...(user
@@ -341,6 +342,10 @@ export const createWebApi = (options: WebApiOptions) => {
       response.redirect(options.appOrigin ?? "/");
     }),
   );
+
+  app.get("/api/commands", (_request, response) => {
+    response.json({ categories: getCommandCategories() });
+  });
 
   app.use("/api", async (request, response, next) => {
     if (

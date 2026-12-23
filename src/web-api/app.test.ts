@@ -174,6 +174,22 @@ const login = async (app: ReturnType<typeof createWebApi>) => {
 };
 
 describe("web API", () => {
+  it("serves the current command guide without authentication", async () => {
+    const { app } = setup();
+    const response = await request(app).get("/api/commands").expect(200);
+
+    expect(response.body.categories).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "Payout",
+          commands: expect.arrayContaining([
+            expect.objectContaining({ name: "/payout", audience: "Member" }),
+          ]),
+        }),
+      ]),
+    );
+  });
+
   it("protects API routes with an authenticated session", async () => {
     const { app } = setup();
     await request(app).get("/api/me").expect(401);
