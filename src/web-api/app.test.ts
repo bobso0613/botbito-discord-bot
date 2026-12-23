@@ -1,5 +1,6 @@
 import { jest } from "@jest/globals";
 import request from "supertest";
+import { COMMAND_GUIDE } from "../constants/index.js";
 import type { GuildSettings } from "../types/discord-settings.js";
 import type { SignupSheet } from "../types/signup-sheet.js";
 import {
@@ -174,6 +175,49 @@ const login = async (app: ReturnType<typeof createWebApi>) => {
 };
 
 describe("web API", () => {
+  it("serves the current command guide without authentication", async () => {
+    const { app } = setup();
+    const response = await request(app).get("/api/commands").expect(200);
+
+    expect(response.body.categories).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "Payout",
+          commands: expect.arrayContaining([
+            expect.objectContaining({
+              name: "/releaseshare",
+              audience: "Admin",
+            }),
+            expect.objectContaining({
+              name: "/export",
+              audience: "Run Organizer",
+            }),
+            expect.objectContaining({ name: "/payout", audience: "Member" }),
+          ]),
+        }),
+        expect.objectContaining({
+          name: "Signup Sheet",
+          commands: expect.arrayContaining([
+            expect.objectContaining({ name: "/show", audience: "Member" }),
+          ]),
+        }),
+        expect.objectContaining({
+          name: "Signup Schedule",
+          commands: expect.arrayContaining([
+            expect.objectContaining({ name: "/when", audience: "Member" }),
+          ]),
+        }),
+      ]),
+    );
+    const returnedCommandNames = response.body.categories.flatMap(
+      (category: { commands: Array<{ name: string }> }) =>
+        category.commands.map((command) => command.name),
+    );
+    expect(returnedCommandNames.sort()).toEqual(
+      COMMAND_GUIDE.map((command) => command.name).sort(),
+    );
+  });
+
   it("protects API routes with an authenticated session", async () => {
     const { app } = setup();
     await request(app).get("/api/me").expect(401);
