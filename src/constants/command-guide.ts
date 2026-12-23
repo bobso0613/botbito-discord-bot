@@ -1,5 +1,6 @@
 import { COMMAND_GUIDE } from "./index.js";
 
+/** Maps slash-command names to the category headings used by `/help`. */
 export const CATEGORY_BY_COMMAND_NAME: Readonly<Record<string, string>> = {
   "/payout": "Payout",
   "/releaseshare": "Payout",
@@ -62,6 +63,7 @@ export const CATEGORY_BY_COMMAND_NAME: Readonly<Record<string, string>> = {
   "/when": "Signup Schedule",
 };
 
+/** Category ordering shared by the Discord help response and public web API. */
 export const CATEGORY_ORDER = [
   "Payout",
   "Tips",
@@ -116,9 +118,7 @@ const RUN_ORGANIZER_COMMANDS = new Set([
   "/next",
   "/gonow",
   "/sdt",
-  "/when",
   "/swaporganizer",
-  "/show",
 ]);
 
 const getAudience = (name: string): "Admin" | "Run Organizer" | "Member" => {
@@ -127,7 +127,10 @@ const getAudience = (name: string): "Admin" | "Run Organizer" | "Member" => {
   return "Member";
 };
 
-/** Returns the current command guide grouped in the same order as `/help`. */
+/**
+ * Returns the current command guide grouped in the same order as `/help`.
+ * @returns Ordered command categories with a web-facing audience for each command.
+ */
 export const getCommandCategories = () =>
   CATEGORY_ORDER.map((category) => ({
     name: category,

@@ -1,5 +1,6 @@
 import { jest } from "@jest/globals";
 import request from "supertest";
+import { COMMAND_GUIDE } from "../constants/index.js";
 import type { GuildSettings } from "../types/discord-settings.js";
 import type { SignupSheet } from "../types/signup-sheet.js";
 import {
@@ -183,10 +184,37 @@ describe("web API", () => {
         expect.objectContaining({
           name: "Payout",
           commands: expect.arrayContaining([
+            expect.objectContaining({
+              name: "/releaseshare",
+              audience: "Admin",
+            }),
+            expect.objectContaining({
+              name: "/export",
+              audience: "Run Organizer",
+            }),
             expect.objectContaining({ name: "/payout", audience: "Member" }),
           ]),
         }),
+        expect.objectContaining({
+          name: "Signup Sheet",
+          commands: expect.arrayContaining([
+            expect.objectContaining({ name: "/show", audience: "Member" }),
+          ]),
+        }),
+        expect.objectContaining({
+          name: "Signup Schedule",
+          commands: expect.arrayContaining([
+            expect.objectContaining({ name: "/when", audience: "Member" }),
+          ]),
+        }),
       ]),
+    );
+    const returnedCommandNames = response.body.categories.flatMap(
+      (category: { commands: Array<{ name: string }> }) =>
+        category.commands.map((command) => command.name),
+    );
+    expect(returnedCommandNames.sort()).toEqual(
+      COMMAND_GUIDE.map((command) => command.name).sort(),
     );
   });
 

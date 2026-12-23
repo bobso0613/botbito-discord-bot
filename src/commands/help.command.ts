@@ -9,10 +9,7 @@ import {
   type ChatInputCommandInteraction,
 } from "discord.js";
 import { COMMAND_GUIDE } from "../constants/index.js";
-import {
-  CATEGORY_BY_COMMAND_NAME,
-  CATEGORY_ORDER,
-} from "../constants/command-guide.js";
+import { getCommandCategories } from "../constants/command-guide.js";
 import type { Command } from "../types/command.js";
 
 export type HelpInteraction = ChatInputCommandInteraction | ButtonInteraction;
@@ -52,15 +49,10 @@ export const sendHelp = async (
       }
     }
   } else {
-    for (const category of CATEGORY_ORDER) {
-      const commandsInCategory = COMMAND_GUIDE.filter(
-        (command) =>
-          (CATEGORY_BY_COMMAND_NAME[command.name] ?? "Info") === category,
-      );
-      if (!commandsInCategory.length) continue;
+    for (const category of getCommandCategories()) {
       embed.addFields({
-        name: category,
-        value: commandsInCategory
+        name: category.name,
+        value: category.commands
           .map(
             (command) =>
               `${command.emoji} \`${command.name}\` — ${command.summary ?? command.description}`,
