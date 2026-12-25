@@ -12,6 +12,7 @@ export interface DashboardTip {
   id: string;
   from: DashboardTipUser;
   to: DashboardTipUser;
+  /** Signed from the authenticated user's perspective: negative when sent, positive when received. */
   amount: number;
   timestamp: number;
 }
@@ -26,11 +27,12 @@ const toDashboardTipUser = (user: TipUser): DashboardTipUser => ({
   discordTag: user.discordTag,
 });
 
-const toDashboardTip = (record: TipRecord): DashboardTip => ({
+const toDashboardTip = (record: TipRecord, userId: string): DashboardTip => ({
   id: record.id,
   from: toDashboardTipUser(record.fromUser),
   to: toDashboardTipUser(record.toUser),
-  amount: Math.trunc(record.amount),
+  amount:
+    Math.trunc(record.amount) * (record.fromUser.id === userId ? -1 : 1),
   timestamp: getTipDateMilliseconds(record.tipDate),
 });
 
@@ -41,5 +43,7 @@ export const getDashboardTips = async (
   guildId: string,
   userId: string,
 ): Promise<DashboardTipsResponse> => ({
-  tips: selectTips(await readTipLedger(guildId), userId).map(toDashboardTip),
+  tips: selectTips(await readTipLedger(guildId), userId).map((record) =>
+    toDashboardTip(record, userId),
+  ),
 });
