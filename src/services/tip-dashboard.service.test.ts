@@ -30,6 +30,15 @@ test("maps the exact default tip-show selection to dashboard tips", async () => 
     tipDate: `<t:${Math.floor(milliseconds / 1000)}:R>`,
     status: "confirmed",
   });
+  records.push({
+    id: "tip-2",
+    guildId: "guild-1",
+    fromUser: user("user-2", "Bob"),
+    toUser: user("user-1", "Alice"),
+    amount: 456,
+    tipDate: `<t:${Math.floor(milliseconds / 1000)}:R>`,
+    status: "confirmed",
+  });
 
   await expect(getDashboardTips("guild-1", "user-1")).resolves.toEqual({
     tips: [
@@ -45,7 +54,22 @@ test("maps the exact default tip-show selection to dashboard tips", async () => 
           displayName: "Bob",
           discordTag: "Bob#0001",
         },
-        amount: 123,
+        amount: -123,
+        timestamp: Math.floor(milliseconds / 1000) * 1000,
+      },
+      {
+        id: "tip-2",
+        from: {
+          id: "user-2",
+          displayName: "Bob",
+          discordTag: "Bob#0001",
+        },
+        to: {
+          id: "user-1",
+          displayName: "Alice",
+          discordTag: "Alice#0001",
+        },
+        amount: 456,
         timestamp: Math.floor(milliseconds / 1000) * 1000,
       },
     ],
