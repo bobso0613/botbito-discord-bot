@@ -2,6 +2,10 @@ import type {
   BotOperationRecord,
   BotOperationRequest,
 } from "../internal-bot/types.js";
+import type {
+  BotDashboardScheduleResult,
+  BotDashboardScheduleSection,
+} from "../internal-bot/dashboard.js";
 
 export type BotOperation = BotOperationRequest;
 
@@ -13,6 +17,11 @@ export interface BotOperationClient {
     userId: string,
     channelIds: readonly string[],
   ): Promise<string[]>;
+  getDashboardScheduleSection(
+    guildId: string,
+    userId: string,
+    section: BotDashboardScheduleSection,
+  ): Promise<BotDashboardScheduleResult>;
 }
 
 export class BotOperationUnavailableError extends Error {
@@ -21,6 +30,19 @@ export class BotOperationUnavailableError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
     this.name = "BotOperationUnavailableError";
+  }
+}
+
+export class BotDashboardRequestError extends Error {
+  readonly code: string;
+
+  constructor(
+    readonly status: 403 | 404,
+    code: string,
+  ) {
+    super(`The Discord bot dashboard request failed (${status}): ${code}`);
+    this.name = "BotDashboardRequestError";
+    this.code = code;
   }
 }
 
@@ -130,4 +152,41 @@ export const createBotOperationClient = (
   get: (operationId) => getBotOperation(baseUrl, token, operationId),
   getAccessibleSignupChannels: (guildId, userId, channelIds) =>
     getAccessibleSignupChannels(baseUrl, token, guildId, userId, channelIds),
+  getDashboardScheduleSection: async (guildId, userId, section) => {
+    const url = assertLoopback(baseUrl);
+    let response: Response;
+    try {
+      response = await fetch(new URL("/internal/dashboard-schedules", url), {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ guildId, userId, section }),
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch (error) {
+      throw new BotOperationUnavailableError(
+        "The Discord bot dashboard service is unavailable. Start the bot gateway process and retry.",
+        { cause: error },
+      );
+    }
+    if (!response.ok) {
+      if (response.status === 403 || response.status === 404) {
+        const body = (await response.json().catch(() => ({}))) as {
+          error?: unknown;
+        };
+        throw new BotDashboardRequestError(
+          response.status,
+          typeof body.error === "string"
+            ? body.error
+            : "DASHBOARD_REQUEST_REJECTED",
+        );
+      }
+      throw new BotOperationUnavailableError(
+        `The Discord bot dashboard service rejected the request (${response.status}).`,
+      );
+    }
+    return (await response.json()) as BotDashboardScheduleResult;
+  },
 });

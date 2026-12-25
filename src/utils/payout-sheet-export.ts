@@ -2235,6 +2235,40 @@ const payoutCellAmount = (
     : undefined;
 };
 
+/**
+ * Reads one member's amount from the exact purple column linked to an export.
+ * Non-participant or already-finalized columns return null.
+ */
+export const readPendingPayoutShareAmount = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
+  worksheet: string,
+  identifier: string,
+  discordTag: string,
+): number | null => {
+  let resolved: FinalizationColumn;
+  try {
+    resolved = resolveFinalizationColumn(spreadsheet, worksheet, identifier);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      /no linked Google Sheets column|Export ID note/i.test(error.message)
+    ) {
+      return null;
+    }
+    throw error;
+  }
+  const row = identityRows(resolved.grid, 2, 9).get(normalizeTag(discordTag));
+  const cell = row == null ? undefined : resolved.grid[row]?.[resolved.column];
+  if (!cell || !hasPendingColor(cell)) return null;
+  const amount = payoutCellAmount(cell);
+  if (amount == null) {
+    throw new PayoutFinalizationAmountsNotReadyError(
+      "The linked pending share amount is not an evaluated number.",
+    );
+  }
+  return amount;
+};
+
 /** Reads evaluated earned/reimbursement totals from the exact guild run column. */
 export const readPayoutFinalizationTotals = (
   spreadsheet: sheets_v4.Schema$Spreadsheet,

@@ -18,6 +18,8 @@ import {
 import { getGuildSignupExports } from "../services/signup-export.service.js";
 import { getGuildSignupSheets } from "../services/signup-sheet.service.js";
 import { getPayoutStats } from "../services/stats.service.js";
+import { getPayoutDashboardPendingShares } from "../services/payout-dashboard.service.js";
+import { getDashboardTips } from "../services/tip-dashboard.service.js";
 import { logger } from "../utils/logger.js";
 import { createWebApi } from "./app.js";
 import { createDiscordOAuthClient } from "./oauth.js";
@@ -123,6 +125,19 @@ const app = createWebApi({
         guild: await getPayoutStats(options),
       };
     },
+    readPayoutPendingShares: async (guildId, discordTag) => {
+      const [exports, sheets] = await Promise.all([
+        getGuildSignupExports(guildId),
+        getGuildSignupSheets(guildId),
+      ]);
+      return getPayoutDashboardPendingShares(
+        guildId,
+        discordTag,
+        exports,
+        sheets,
+      );
+    },
+    readDashboardTips: getDashboardTips,
   },
 });
 

@@ -1,10 +1,37 @@
 import type { GuildSettings } from "../types/discord-settings.js";
-import type { PayoutAmount, PayoutSummary } from "../types/payout.js";
+import type {
+  PayoutAmount,
+  PayoutDetails,
+  PayoutSummary,
+} from "../types/payout.js";
+import { DISCORD_SETTINGS } from "../config/discord-settings.js";
 import type { ExportHistory } from "../types/signup-export.js";
 import type { SignupSheet } from "../types/signup-sheet.js";
 import type { PayoutStats } from "../types/stats.js";
 import { getSignupSheetRevision } from "../utils/signup-sheet-revision.js";
 import type { DashboardGuildMembership, DashboardUser } from "./types.js";
+
+const payoutIdentity = (value: string): string =>
+  value.replace(/^@/, "").split("#", 1)[0]!.toLowerCase();
+const truncateAmount = (amount: number): number => Math.trunc(amount);
+
+/** Normalizes a direct payout-details response to whole zeny. */
+export const toPayoutDetailsDto = (details: PayoutDetails): PayoutDetails => ({
+  ...details,
+  pending: truncateAmount(details.pending),
+  shareReady: truncateAmount(details.shareReady),
+  distributed: truncateAmount(details.distributed),
+});
+
+/** Normalizes a direct payout-summary response to whole zeny. */
+export const toPayoutSummaryDto = (summary: PayoutSummary): PayoutSummary => ({
+  ...summary,
+  payouts: summary.payouts.map((payout) => ({
+    ...payout,
+    amount: truncateAmount(payout.amount),
+  })),
+  total: truncateAmount(summary.total),
+});
 
 /** Creates an empty payout summary for a disabled guild. */
 export const emptyPayoutSummary = (amount: PayoutAmount): PayoutSummary => ({
@@ -48,6 +75,7 @@ export const toDashboardPayouts = (
   pending: PayoutSummary,
   shareReady: PayoutSummary,
   distributed: PayoutSummary,
+  personalDetails?: PayoutDetails,
 ) => {
   const memberByTag = new Map(
     [...pending.payouts, ...shareReady.payouts, ...distributed.payouts].map(
@@ -69,25 +97,50 @@ export const toDashboardPayouts = (
     ["distributed", distributed],
   ] as const) {
     for (const payout of summary.payouts) {
-      memberByTag.get(payout.discordTag)![amount] = payout.amount;
+      memberByTag.get(payout.discordTag)![amount] = truncateAmount(payout.amount);
     }
   }
   const members = [...memberByTag.values()].sort((left, right) =>
     left.displayName.localeCompare(right.displayName),
   );
-  const userTag = (user.tag ?? user.username).replace(/^@/, "").toLowerCase();
+  const userTag = payoutIdentity(user.tag ?? user.username);
+  const summaryPersonal =
+    members.find(
+      (member) => payoutIdentity(member.discordTag) === userTag,
+    ) ?? null;
+  const detailsHaveBalance =
+    personalDetails !== undefined &&
+    (personalDetails.pending !== 0 ||
+      personalDetails.shareReady !== 0 ||
+      personalDetails.distributed !== 0);
+  const personal =
+    detailsHaveBalance || (personalDetails !== undefined && summaryPersonal === null)
+      ? {
+          displayName: user.globalName ?? user.username,
+          discordTag: user.tag ?? user.username,
+          pending: truncateAmount(personalDetails.pending),
+          shareReady: truncateAmount(personalDetails.shareReady),
+          distributed: truncateAmount(personalDetails.distributed),
+        }
+      : summaryPersonal;
   return {
     payout: {
       currency: "z" as const,
-      personal:
-        members.find(
-          (member) =>
-            member.discordTag.replace(/^@/, "").toLowerCase() === userTag,
-        ) ?? null,
+      claimableEmojiUrl: process.env.PEPEMONEYRAIN_EMOJI_ID
+        ? `https://cdn.discordapp.com/emojis/${process.env.PEPEMONEYRAIN_EMOJI_ID}.gif`
+        : null,
+      claimContact:
+        DISCORD_SETTINGS.payoutToPingId
+          ? {
+              id: DISCORD_SETTINGS.payoutToPingId,
+              tag: DISCORD_SETTINGS.payoutToPingTag,
+            }
+          : null,
+      personal,
       members,
-      totalPending: pending.total,
-      totalShareReady: shareReady.total,
-      totalDistributed: distributed.total,
+      totalPending: truncateAmount(pending.total),
+      totalShareReady: truncateAmount(shareReady.total),
+      totalDistributed: truncateAmount(distributed.total),
     },
   };
 };
@@ -144,8 +197,14 @@ export const toDashboardStats = (
   stats: { personal: PayoutStats; guild: PayoutStats } | null,
 ) => ({
   stats: {
-    personal: stats?.personal.categories ?? [],
-    guild: stats?.guild.categories ?? [],
+    personal: (stats?.personal.categories ?? []).map((category) => ({
+      ...category,
+      amount: truncateAmount(category.amount),
+    })),
+    guild: (stats?.guild.categories ?? []).map((category) => ({
+      ...category,
+      amount: truncateAmount(category.amount),
+    })),
   },
 });
 

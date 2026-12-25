@@ -125,6 +125,41 @@ const setup = (membership = guildMembership) => {
           overall: { amount: 2, joinedRuns: 1, totalRuns: 1 },
         },
       }),
+    readPayoutPendingShares: jest
+      .fn<WebApiDependencies["readPayoutPendingShares"]>()
+      .mockResolvedValue([
+        {
+          id: "run",
+          runTitle: "Run",
+          amount: 1,
+          channelId: "channel-1",
+          threadId: "thread-1",
+          timestamp: 1_800_000_000_000,
+          vendor: "Vendor",
+          instanceEmojis: ["🪜"],
+        },
+      ]),
+    readDashboardTips: jest
+      .fn<WebApiDependencies["readDashboardTips"]>()
+      .mockResolvedValue({
+        tips: [
+          {
+            id: "tip-1",
+            from: {
+              id: "user-1",
+              displayName: "Alice",
+              discordTag: "alice#0001",
+            },
+            to: {
+              id: "user-2",
+              displayName: "Bob",
+              discordTag: "bob#0002",
+            },
+            amount: 123,
+            timestamp: 1_800_000_000_000,
+          },
+        ],
+      }),
     botOperations: {
       submit: jest
         .fn<WebApiDependencies["botOperations"]["submit"]>()
@@ -150,6 +185,25 @@ const setup = (membership = guildMembership) => {
         .mockImplementation(async (_guildId, _userId, channelIds) => [
           ...channelIds,
         ]),
+      getDashboardScheduleSection: jest
+        .fn<
+          WebApiDependencies["botOperations"]["getDashboardScheduleSection"]
+        >()
+        .mockImplementation(async (_guildId, _userId, section) => {
+          if (section === "cooldowns") {
+            return {
+              cooldowns: {
+                rangeStart: "2026-01-01T00:00:00.000Z",
+                rangeEnd: "2026-01-08T00:00:00.000Z",
+                instances: [],
+                disclaimer: "Test",
+              },
+            };
+          }
+          return section === "upcoming-runs"
+            ? { upcomingRuns: [] }
+            : { availableRuns: [] };
+        }),
     },
   };
   return {
@@ -419,6 +473,11 @@ describe("web API", () => {
       ["exports", "exports"],
       ["stats", "stats"],
       ["settings", "settings"],
+      ["upcoming-runs", "upcomingRuns"],
+      ["pending-shares", "pendingShares"],
+      ["available-runs", "availableRuns"],
+      ["cooldowns", "cooldowns"],
+      ["tips", "tips"],
     ] as const;
 
     for (const [section, key] of sections) {
@@ -427,6 +486,86 @@ describe("web API", () => {
         .expect(200);
       expect(response.body).toHaveProperty(key);
     }
+  });
+
+  it("returns exact personal payout totals and linked pending shares", async () => {
+    const { app, dependencies } = setup();
+    const agent = await login(app);
+    const payouts = await agent
+      .get("/api/guilds/guild-1/dashboard/payouts")
+      .expect(200);
+    expect(payouts.body.payout.personal).toEqual({
+      displayName: "Alice",
+      discordTag: "alice#0001",
+      pending: 1,
+      shareReady: 2,
+      distributed: 3,
+    });
+    const pendingShares = await agent
+      .get("/api/guilds/guild-1/dashboard/pending-shares")
+      .expect(200);
+    expect(pendingShares.body).toEqual({
+      pendingShares: [
+        {
+          id: "run",
+          runTitle: "Run",
+          amount: 1,
+          channelId: "channel-1",
+          threadId: "thread-1",
+          timestamp: 1_800_000_000_000,
+          vendor: "Vendor",
+          instanceEmojis: ["🪜"],
+        },
+      ],
+    });
+    expect(dependencies.readPayoutPendingShares).toHaveBeenCalledWith(
+      "guild-1",
+      "alice#0001",
+    );
+  });
+
+  it("returns the authenticated user's dashboard tip history", async () => {
+    const { app, dependencies } = setup();
+    const agent = await login(app);
+
+    const response = await agent
+      .get("/api/guilds/guild-1/dashboard/tips")
+      .expect(200);
+
+    expect(response.body).toEqual({
+      tips: [
+        {
+          id: "tip-1",
+          from: {
+            id: "user-1",
+            displayName: "Alice",
+            discordTag: "alice#0001",
+          },
+          to: {
+            id: "user-2",
+            displayName: "Bob",
+            discordTag: "bob#0002",
+          },
+          amount: 123,
+          timestamp: 1_800_000_000_000,
+        },
+      ],
+    });
+    expect(dependencies.readDashboardTips).toHaveBeenCalledWith(
+      "guild-1",
+      "user-1",
+    );
+  });
+
+  it("requires authentication for dashboard tips", async () => {
+    const { app } = setup();
+    await request(app)
+      .get("/api/guilds/guild-1/dashboard/tips")
+      .expect(401, { error: "UNAUTHENTICATED" });
+    const agent = await login(app);
+    await agent
+      .get("/api/guilds/other/dashboard/tips")
+      .expect(403, { error: "GUILD_FORBIDDEN" });
   });
 
   it("reports uninitialized dashboard settings in section and aggregate reads", async () => {
@@ -473,6 +612,162 @@ describe("web API", () => {
         guild: [{ name: "Test", amount: 2, joinedRuns: 1, totalRuns: 1 }],
       },
     });
+  });
+
+  it("keeps personal payout data available when aggregate summaries fail", async () => {
+    const { app, dependencies } = setup();
+    jest
+      .mocked(dependencies.readPayoutSummary)
+      .mockRejectedValue(new Error("Guild summary unavailable"));
+    const agent = await login(app);
+
+    await agent
+      .get("/api/guilds/guild-1/dashboard/payouts")
+      .expect(200)
+      .expect((response) => {
+        expect(response.body.payout.personal).toEqual({
+          displayName: "Alice",
+          discordTag: "alice#0001",
+          pending: 1,
+          shareReady: 2,
+          distributed: 3,
+        });
+      });
+  });
+
+  it("falls back to payout summaries when the personal detail read fails", async () => {
+    const { app, dependencies } = setup();
+    jest
+      .mocked(dependencies.readPayoutDetails)
+      .mockRejectedValue(new Error("Personal payout unavailable"));
+    const agent = await login(app);
+
+    await agent
+      .get("/api/guilds/guild-1/dashboard/payouts")
+      .expect(200)
+      .expect((response) => {
+        expect(response.body.payout.personal).toEqual({
+          displayName: "alice",
+          discordTag: "alice",
+          pending: 2,
+          shareReady: 2,
+          distributed: 2,
+        });
+      });
+  });
+
+  it("uses matching summary balances when a legacy tag detail lookup returns zero", async () => {
+    const { app, dependencies } = setup();
+    jest.mocked(dependencies.readPayoutDetails).mockResolvedValue({
+      pending: 0,
+      shareReady: 0,
+      distributed: 0,
+      currency: "z",
+    });
+    const agent = await login(app);
+
+    await agent
+      .get("/api/guilds/guild-1/dashboard/payouts")
+      .expect(200)
+      .expect((response) => {
+        expect(response.body.payout.personal).toEqual({
+          displayName: "alice",
+          discordTag: "alice",
+          pending: 2,
+          shareReady: 2,
+          distributed: 2,
+        });
+      });
+  });
+
+  it("truncates amount decimals across payout and stats endpoints", async () => {
+    const { app, dependencies } = setup();
+    jest.mocked(dependencies.readPayoutDetails).mockResolvedValue({
+      pending: 1.99,
+      shareReady: 2.49,
+      distributed: 3.01,
+      currency: "z",
+    });
+    jest.mocked(dependencies.readPayoutSummary).mockResolvedValue({
+      amount: "shareReady",
+      payouts: [
+        { displayName: "alice", discordTag: "alice", amount: 4.99 },
+      ],
+      total: 4.99,
+      currency: "z",
+    });
+    jest.mocked(dependencies.readPayoutStats!).mockResolvedValue({
+      personal: {
+        amount: "overall",
+        categories: [
+          {
+            name: "Test",
+            emoji: "",
+            amount: 5.99,
+            joinedRuns: 1,
+            totalRuns: 1,
+          },
+        ],
+        overall: { amount: 5.99, joinedRuns: 1, totalRuns: 1 },
+      },
+      guild: {
+        amount: "overall",
+        categories: [
+          {
+            name: "Test",
+            emoji: "",
+            amount: 6.99,
+            joinedRuns: 1,
+            totalRuns: 1,
+          },
+        ],
+        overall: { amount: 6.99, joinedRuns: 1, totalRuns: 1 },
+      },
+    });
+    jest.mocked(dependencies.readPayoutPendingShares).mockResolvedValue([
+      {
+        id: "run",
+        runTitle: "Run",
+        amount: 7.99,
+        channelId: "channel-1",
+        threadId: "thread-1",
+        timestamp: null,
+        vendor: "Vendor",
+        instanceEmojis: ["🪜"],
+      },
+    ]);
+    const agent = await login(app);
+
+    const details = await agent
+      .get("/api/guilds/guild-1/payout/details")
+      .expect(200);
+    expect(details.body).toMatchObject({
+      pending: 1,
+      shareReady: 2,
+      distributed: 3,
+    });
+    const summary = await agent
+      .get("/api/guilds/guild-1/payout/summary?amount=pending")
+      .expect(200);
+    expect(summary.body.payouts[0].amount).toBe(4);
+    expect(summary.body.total).toBe(4);
+    const dashboard = await agent
+      .get("/api/guilds/guild-1/dashboard/payouts")
+      .expect(200);
+    expect(dashboard.body.payout.personal).toMatchObject({
+      pending: 1,
+      shareReady: 2,
+      distributed: 3,
+    });
+    const stats = await agent
+      .get("/api/guilds/guild-1/dashboard/stats")
+      .expect(200);
+    expect(stats.body.stats.personal[0].amount).toBe(5);
+    expect(stats.body.stats.guild[0].amount).toBe(6);
+    const pendingShares = await agent
+      .get("/api/guilds/guild-1/dashboard/pending-shares")
+      .expect(200);
+    expect(pendingShares.body.pendingShares[0].amount).toBe(7);
   });
 
   it("accepts logout as GET", async () => {
@@ -541,6 +836,9 @@ describe("web API", () => {
     await agent
       .post("/api/guilds/guild-1/payouts/releases")
       .send({ userId: "user-2", channelId: "channel-1", amount: 10 })
+      .expect(403, { error: "PAYOUT_GUILD_FORBIDDEN" });
+    await agent
+      .get("/api/guilds/guild-1/dashboard/tips")
       .expect(403, { error: "PAYOUT_GUILD_FORBIDDEN" });
   });
 
@@ -616,6 +914,28 @@ describe("web API", () => {
         error: "BOT_OPERATION_SERVICE_UNAVAILABLE",
         message: "Bot operation service unavailable.",
       });
+  });
+
+  it("preserves dashboard bot rejection statuses", async () => {
+    const { app, dependencies } = setup();
+    (
+      dependencies.botOperations
+        .getDashboardScheduleSection as jest.MockedFunction<
+        typeof dependencies.botOperations.getDashboardScheduleSection
+      >
+    ).mockRejectedValueOnce(
+      new (
+        await import("./bot-operation-client.js")
+      ).BotDashboardRequestError(
+        404,
+        "DASHBOARD_RESOURCE_NOT_FOUND",
+      ),
+    );
+    const agent = await login(app);
+
+    await agent
+      .get("/api/guilds/guild-1/dashboard/cooldowns")
+      .expect(404, { error: "DASHBOARD_RESOURCE_NOT_FOUND" });
   });
 
   it("refreshes known guilds and scopes before evaluating API routes", async () => {

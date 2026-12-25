@@ -135,6 +135,7 @@ const getAccessibleGuildSchedules = async (
     [],
     getScheduleWeekWindow(),
     source.roleRestrictedChannels,
+    { includedChannelIds: source.scheduleTextChannelIds },
   );
   return {
     schedules: schedules

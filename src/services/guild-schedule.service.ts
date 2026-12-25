@@ -164,8 +164,11 @@ const isAccessibleScheduleChannel = (
   channel: TextChannel,
   member: GuildMember,
   categoryIds: string[],
+  includedChannelIds: readonly string[] = [],
 ): boolean =>
-  (categoryIds.length === 0 || categoryIds.includes(channel.parentId ?? "")) &&
+  (categoryIds.includes(channel.parentId ?? "") ||
+    includedChannelIds.includes(channel.id) ||
+    (categoryIds.length === 0 && includedChannelIds.length === 0)) &&
   channel
     .permissionsFor(member)
     ?.has([
@@ -262,6 +265,7 @@ const getScheduleFromMessage = (
               ? {}
               : { instanceTypes: selectedTypes }),
             timestamp,
+            channelId: channel.id,
             channelName: channel.name,
             channelUrl: channel.url,
             ...getMemberScheduleStatus(
@@ -403,9 +407,14 @@ const getNewestChannelSchedule = async (
  * @param excludedChannelIds Channels to exclude from results
  * @param timeWindow Optional time window for filtering schedules
  * @param roleRestrictedChannels Map of channel IDs to their required role IDs
- * @param includePast If true, includes schedules whose timestamp has passed
+ * @param options Optional past-schedule and explicit-channel behavior.
  * @returns Array of accessible schedules ordered by time, with isRoleRestricted flag set appropriately
  */
+export interface GuildScheduleReadOptions {
+  includePast?: boolean;
+  includedChannelIds?: readonly string[];
+}
+
 export const getActiveGuildSchedules = async (
   guild: Guild,
   member: GuildMember,
@@ -413,13 +422,19 @@ export const getActiveGuildSchedules = async (
   excludedChannelIds: readonly string[] = [],
   timeWindow?: GuildScheduleTimeWindow,
   roleRestrictedChannels?: Readonly<Record<string, string>>,
-  includePast = false,
+  options: GuildScheduleReadOptions = {},
 ): Promise<GuildSchedule[]> => {
+  const { includePast = false, includedChannelIds = [] } = options;
   const scheduleChannels = Array.from(guild.channels.cache.values()).filter(
     (channel): channel is TextChannel =>
       channel.type === ChannelType.GuildText &&
       !excludedChannelIds.includes(channel.id) &&
-      isAccessibleScheduleChannel(channel, member, categoryIds),
+      isAccessibleScheduleChannel(
+        channel,
+        member,
+        categoryIds,
+        includedChannelIds,
+      ),
   );
   const signupSheets: Record<string, SignupSheet> =
     guild.id && scheduleChannels.length

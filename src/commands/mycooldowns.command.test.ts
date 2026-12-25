@@ -241,6 +241,7 @@ describe("my cooldowns command", () => {
           end: expect.any(Date),
         }),
         undefined,
+        { includedChannelIds: source.scheduleTextChannelIds },
       );
     }
     const payload = interaction.editReply.mock.calls[0]![0] as {
