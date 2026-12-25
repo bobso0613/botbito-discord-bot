@@ -62,6 +62,7 @@ const getAccessibleGuildSchedules = async (
     [],
     timeWindow,
     source.roleRestrictedChannels,
+    { includedChannelIds: source.scheduleTextChannelIds },
   );
   return schedules
     .filter((schedule) => schedule.isSignedUp || schedule.isReserve)

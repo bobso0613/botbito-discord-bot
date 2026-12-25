@@ -7,6 +7,7 @@ import {
   jest,
 } from "@jest/globals";
 import {
+  BotDashboardRequestError,
   BotOperationUnavailableError,
   createBotOperationClient,
   getAccessibleSignupChannels,
@@ -183,5 +184,42 @@ describe("bot operation client", () => {
     await client.getAccessibleSignupChannels("guild-1", "user-1", []);
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("preserves dashboard authorization and missing-resource responses", async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: "DASHBOARD_FORBIDDEN" }), {
+          status: 403,
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ error: "DASHBOARD_RESOURCE_NOT_FOUND" }),
+          { status: 404 },
+        ),
+      );
+    const client = createBotOperationClient(
+      "http://127.0.0.1:3211",
+      "token",
+    );
+
+    await expect(
+      client.getDashboardScheduleSection(
+        "guild-1",
+        "user-1",
+        "upcoming-runs",
+      ),
+    ).rejects.toMatchObject<Partial<BotDashboardRequestError>>({
+      name: "BotDashboardRequestError",
+      status: 403,
+      code: "DASHBOARD_FORBIDDEN",
+    });
+    await expect(
+      client.getDashboardScheduleSection("guild-1", "user-1", "cooldowns"),
+    ).rejects.toMatchObject<Partial<BotDashboardRequestError>>({
+      status: 404,
+      code: "DASHBOARD_RESOURCE_NOT_FOUND",
+    });
   });
 });

@@ -26,6 +26,10 @@ import {
   executeSignupExportOperation,
 } from "./payout-operations.service.js";
 import {
+  getBotDashboardScheduleSection,
+  type BotDashboardScheduleSection,
+} from "./dashboard.js";
+import {
   ManualReviewError,
   OperationConflictError,
   OperationValidationError,
@@ -311,6 +315,58 @@ export const createInternalBotApi = (token: string, client?: Client) => {
         return;
       }
       throw error;
+    }
+  });
+  app.post("/internal/dashboard-schedules", async (request, response) => {
+    if (!validBearerToken(request, token)) {
+      response.status(401).json({ error: "INVALID_INTERNAL_TOKEN" });
+      return;
+    }
+    if (!client) {
+      response.status(503).json({ error: "BOT_MUTATIONS_DISABLED" });
+      return;
+    }
+    if (!client.isReady()) {
+      response.status(503).json({ error: "BOT_NOT_READY" });
+      return;
+    }
+    const body = request.body as Record<string, unknown> | null;
+    const validSections: readonly BotDashboardScheduleSection[] = [
+      "upcoming-runs",
+      "available-runs",
+      "cooldowns",
+    ];
+    if (
+      !body ||
+      typeof body.guildId !== "string" ||
+      typeof body.userId !== "string" ||
+      typeof body.section !== "string" ||
+      !validSections.includes(body.section as BotDashboardScheduleSection)
+    ) {
+      response.status(400).json({ error: "INVALID_DASHBOARD_REQUEST" });
+      return;
+    }
+    try {
+      response.json(
+        await getBotDashboardScheduleSection(
+          client,
+          body.guildId,
+          body.userId,
+          body.section as BotDashboardScheduleSection,
+        ),
+      );
+    } catch (error) {
+      const code = (error as { code?: string | number })?.code;
+      if (code === 10004 || code === 10007) {
+        response.status(404).json({ error: "DASHBOARD_RESOURCE_NOT_FOUND" });
+        return;
+      }
+      if (code === "FORBIDDEN" || code === 50001 || code === 50013) {
+        response.status(403).json({ error: "DASHBOARD_FORBIDDEN" });
+        return;
+      }
+      logger.error("Dashboard schedule request failed:", error);
+      response.status(500).json({ error: "INTERNAL_ERROR" });
     }
   });
   app.post("/internal/operations", async (request, response) => {

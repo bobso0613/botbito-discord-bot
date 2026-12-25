@@ -32,5 +32,17 @@ module.exports = {
       lines: 80,
       statements: 80,
     },
+    "./src/internal-bot/dashboard.ts": {
+      branches: 80,
+      functions: 80,
+      lines: 80,
+      statements: 80,
+    },
+    "./src/services/payout-dashboard.service.ts": {
+      branches: 80,
+      functions: 80,
+      lines: 80,
+      statements: 80,
+    },
   },
 };
