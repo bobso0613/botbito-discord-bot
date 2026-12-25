@@ -12,6 +12,7 @@ export interface DashboardTip {
   id: string;
   from: DashboardTipUser;
   to: DashboardTipUser;
+  /** Signed from the authenticated user's perspective: negative when sent, positive when received. */
   amount: number;
   timestamp: number;
 }
