@@ -916,6 +916,28 @@ describe("web API", () => {
       });
   });
 
+  it("preserves dashboard bot rejection statuses", async () => {
+    const { app, dependencies } = setup();
+    (
+      dependencies.botOperations
+        .getDashboardScheduleSection as jest.MockedFunction<
+        typeof dependencies.botOperations.getDashboardScheduleSection
+      >
+    ).mockRejectedValueOnce(
+      new (
+        await import("./bot-operation-client.js")
+      ).BotDashboardRequestError(
+        404,
+        "DASHBOARD_RESOURCE_NOT_FOUND",
+      ),
+    );
+    const agent = await login(app);
+
+    await agent
+      .get("/api/guilds/guild-1/dashboard/cooldowns")
+      .expect(404, { error: "DASHBOARD_RESOURCE_NOT_FOUND" });
+  });
+
   it("refreshes known guilds and scopes before evaluating API routes", async () => {
     const { dependencies } = setup();
     const refreshedDependencies = {

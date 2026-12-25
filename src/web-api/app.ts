@@ -29,6 +29,7 @@ import { createOAuthState, type DiscordOAuthClient } from "./oauth.js";
 import type { DashboardGuildMembership, DashboardUser } from "./types.js";
 import { createGuildRevalidator } from "./guild-revalidation.js";
 import {
+  BotDashboardRequestError,
   BotOperationUnavailableError,
   type BotOperation,
   type BotOperationClient,
@@ -1016,6 +1017,13 @@ export const createWebApi = (options: WebApiOptions) => {
       response: Response,
       _next: NextFunction,
     ) => {
+      if (error instanceof BotDashboardRequestError) {
+        logger.warn("Web dashboard bot request rejected:", error);
+        response.status(error.status).json({
+          error: error.code,
+        });
+        return;
+      }
       logger.error("Web API request failed:", error);
       if (
         error instanceof BotOperationUnavailableError ||

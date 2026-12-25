@@ -29,6 +29,11 @@ const validateBotOperationActor =
   jest.fn<typeof import("./operation.service.js").validateBotOperationActor>();
 const getBotDashboardScheduleSection =
   jest.fn<typeof import("./dashboard.js").getBotDashboardScheduleSection>();
+const logger = {
+  log: jest.fn(),
+  warn: jest.fn(),
+  error: jest.fn(),
+};
 
 jest.unstable_mockModule("./operation.service.js", () => ({
   executeSignupOperation,
@@ -45,11 +50,7 @@ jest.unstable_mockModule("./dashboard.js", () => ({
   getBotDashboardScheduleSection,
 }));
 jest.unstable_mockModule("../utils/logger.js", () => ({
-  logger: {
-    log: jest.fn(),
-    warn: jest.fn(),
-    error: jest.fn(),
-  },
+  logger,
 }));
 
 const temporaryWorkingDirectory = join(
@@ -299,6 +300,50 @@ describe("internal bot operation boundary", () => {
       "guild-1",
       "user-1",
       "upcoming-runs",
+    );
+  });
+
+  it.each([
+    [10004, 404, "DASHBOARD_RESOURCE_NOT_FOUND"],
+    [10007, 404, "DASHBOARD_RESOURCE_NOT_FOUND"],
+    [50001, 403, "DASHBOARD_FORBIDDEN"],
+    [50013, 403, "DASHBOARD_FORBIDDEN"],
+    ["FORBIDDEN", 403, "DASHBOARD_FORBIDDEN"],
+  ])(
+    "maps Discord dashboard error %s to %s",
+    async (code, status, errorCode) => {
+      const error = Object.assign(new Error("Discord lookup failed"), { code });
+      getBotDashboardScheduleSection.mockRejectedValueOnce(error);
+      const app = createInternalBotApi("private-token", readyClient);
+
+      await withToken(request(app).post("/internal/dashboard-schedules"))
+        .send({
+          guildId: "guild-1",
+          userId: "user-1",
+          section: "upcoming-runs",
+        })
+        .expect(status, { error: errorCode });
+
+      expect(logger.error).not.toHaveBeenCalled();
+    },
+  );
+
+  it("returns and logs JSON 500 errors for dashboard failures", async () => {
+    const error = new Error("Discord unavailable");
+    getBotDashboardScheduleSection.mockRejectedValueOnce(error);
+    const app = createInternalBotApi("private-token", readyClient);
+
+    await withToken(request(app).post("/internal/dashboard-schedules"))
+      .send({
+        guildId: "guild-1",
+        userId: "user-1",
+        section: "cooldowns",
+      })
+      .expect(500, { error: "INTERNAL_ERROR" });
+
+    expect(logger.error).toHaveBeenCalledWith(
+      "Dashboard schedule request failed:",
+      error,
     );
   });
 });

@@ -346,14 +346,28 @@ export const createInternalBotApi = (token: string, client?: Client) => {
       response.status(400).json({ error: "INVALID_DASHBOARD_REQUEST" });
       return;
     }
-    response.json(
-      await getBotDashboardScheduleSection(
-        client,
-        body.guildId,
-        body.userId,
-        body.section as BotDashboardScheduleSection,
-      ),
-    );
+    try {
+      response.json(
+        await getBotDashboardScheduleSection(
+          client,
+          body.guildId,
+          body.userId,
+          body.section as BotDashboardScheduleSection,
+        ),
+      );
+    } catch (error) {
+      const code = (error as { code?: string | number })?.code;
+      if (code === 10004 || code === 10007) {
+        response.status(404).json({ error: "DASHBOARD_RESOURCE_NOT_FOUND" });
+        return;
+      }
+      if (code === "FORBIDDEN" || code === 50001 || code === 50013) {
+        response.status(403).json({ error: "DASHBOARD_FORBIDDEN" });
+        return;
+      }
+      logger.error("Dashboard schedule request failed:", error);
+      response.status(500).json({ error: "INTERNAL_ERROR" });
+    }
   });
   app.post("/internal/operations", async (request, response) => {
     if (!isOperationRequest(request.body)) {

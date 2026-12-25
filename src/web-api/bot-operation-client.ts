@@ -33,6 +33,19 @@ export class BotOperationUnavailableError extends Error {
   }
 }
 
+export class BotDashboardRequestError extends Error {
+  readonly code: string;
+
+  constructor(
+    readonly status: 403 | 404,
+    code: string,
+  ) {
+    super(`The Discord bot dashboard request failed (${status}): ${code}`);
+    this.name = "BotDashboardRequestError";
+    this.code = code;
+  }
+}
+
 const assertLoopback = (baseUrl: string): URL => {
   const url = new URL(baseUrl);
   if (url.hostname !== "127.0.0.1" && url.hostname !== "[::1]") {
@@ -159,6 +172,17 @@ export const createBotOperationClient = (
       );
     }
     if (!response.ok) {
+      if (response.status === 403 || response.status === 404) {
+        const body = (await response.json().catch(() => ({}))) as {
+          error?: unknown;
+        };
+        throw new BotDashboardRequestError(
+          response.status,
+          typeof body.error === "string"
+            ? body.error
+            : "DASHBOARD_REQUEST_REJECTED",
+        );
+      }
       throw new BotOperationUnavailableError(
         `The Discord bot dashboard service rejected the request (${response.status}).`,
       );

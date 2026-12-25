@@ -6,6 +6,7 @@ import { getActiveGuildSchedules } from "../services/guild-schedule.service.js";
 import { getGuildSignupSheets } from "../services/signup-sheet.service.js";
 import type { GuildSchedule } from "../types/guild-schedule.js";
 import type { SignupSheet } from "../types/signup-sheet.js";
+import { logger } from "../utils/logger.js";
 
 export type BotDashboardScheduleSection =
   "upcoming-runs" | "available-runs" | "cooldowns";
@@ -54,6 +55,7 @@ const readMember = async (client: Client, guildId: string, userId: string) => {
 const readSchedules = async (
   guild: Guild,
   member: GuildMember,
+  section: BotDashboardScheduleSection,
   timeWindow?: ReturnType<typeof getScheduleWeekWindow>,
 ): Promise<GuildSchedule[]> => {
   const source = DISCORD_SETTINGS.guildScheduleSourceByGuild[guild.id];
@@ -64,11 +66,19 @@ const readSchedules = async (
   ) {
     return [];
   }
+  const excludedChannelIds =
+    section === "available-runs"
+      ? (source.excludedChannelIds ?? []).filter(
+          (channelId) =>
+            !source.roleRestrictedChannels ||
+            !(channelId in source.roleRestrictedChannels),
+        )
+      : [];
   return getActiveGuildSchedules(
     guild,
     member,
     source.categoryIds,
-    [],
+    excludedChannelIds,
     timeWindow,
     source.roleRestrictedChannels,
     { includedChannelIds: source.scheduleTextChannelIds },
@@ -80,9 +90,13 @@ const mapRuns = async (
   userId: string,
   schedules: readonly GuildSchedule[],
 ): Promise<DashboardRun[]> => {
-  const sheets: Record<string, SignupSheet> = await getGuildSignupSheets(
-    guildId,
-  ).catch(() => ({}));
+  let sheets: Record<string, SignupSheet>;
+  try {
+    sheets = await getGuildSignupSheets(guildId);
+  } catch (error) {
+    logger.warn("Could not read signup sheets for dashboard runs:", error);
+    sheets = {};
+  }
   return schedules.map((schedule) => {
     const channelId = schedule.channelId ?? "";
     const sheet = sheets[channelId];
@@ -121,7 +135,7 @@ export const getBotDashboardScheduleSection = async (
   const { guild, member } = await readMember(client, guildId, userId);
   if (section === "cooldowns") {
     const week = getScheduleWeekWindow();
-    const schedules = (await readSchedules(guild, member, week)).filter(
+    const schedules = (await readSchedules(guild, member, section, week)).filter(
       (schedule) => schedule.isSignedUp || schedule.isReserve,
     );
     const instanceTypes =
@@ -148,7 +162,7 @@ export const getBotDashboardScheduleSection = async (
     };
   }
 
-  const schedules = await readSchedules(guild, member);
+  const schedules = await readSchedules(guild, member, section);
   const runs = schedules.filter((schedule) =>
     section === "upcoming-runs"
       ? schedule.isSignedUp || schedule.isReserve

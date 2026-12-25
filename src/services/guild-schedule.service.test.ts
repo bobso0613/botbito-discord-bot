@@ -1448,4 +1448,59 @@ describe("getActiveGuildSchedules", () => {
     expect(schedules).toEqual([]);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+
+  it("includes explicitly configured text channels outside schedule categories", async () => {
+    const includedChannel = {
+      id: "explicit-channel",
+      type: ChannelType.GuildText,
+      parentId: "other-category",
+      name: "explicit-channel",
+      url: "https://discord.com/channels/guild/explicit-channel",
+      permissionsFor: jest.fn().mockReturnValue({
+        has: jest.fn().mockReturnValue(true),
+      }),
+      messages: {
+        fetch: jest.fn().mockResolvedValue(
+          new Map([
+            [
+              "message",
+              {
+                id: "message",
+                author: { id: DISCORD_SETTINGS.guildScheduleBotIds[0] },
+                createdTimestamp: 1,
+                embeds: [
+                  {
+                    title: "Explicit schedule",
+                    description: `Your Time: ${getDiscordTimestamp("2030-01-01T00:00:00Z")}`,
+                    fields: [],
+                  },
+                ],
+              },
+            ],
+          ]) as never,
+        ),
+      },
+    };
+    const guild = {
+      id: "guild",
+      channels: { cache: new Map([[includedChannel.id, includedChannel]]) },
+    };
+
+    const schedules = await getActiveGuildSchedules(
+      guild as never,
+      { displayName: "Alice", id: "member" } as never,
+      ["schedule-category"],
+      [],
+      undefined,
+      undefined,
+      { includedChannelIds: ["explicit-channel"] },
+    );
+
+    expect(schedules).toEqual([
+      expect.objectContaining({
+        title: "Explicit schedule",
+        channelId: "explicit-channel",
+      }),
+    ]);
+  });
 });
