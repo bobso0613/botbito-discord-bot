@@ -211,6 +211,25 @@ describe("getPayoutDashboardPendingShares", () => {
     ]);
   });
 
+  it("uses only the matching instance metadata for a split export", async () => {
+    const currentSheet = sheet({
+      instanceType: ["Endless Tower", "Old Glast Heim"],
+    });
+    const splitId = getExportRunKey(currentSheet, "Endless Tower");
+
+    const shares = await getPayoutDashboardPendingShares(
+      "guild",
+      "Alice",
+      { [splitId]: entry("split", "ET 18/12") },
+      { "signup-channel": currentSheet },
+    );
+
+    expect(shares[0]).toMatchObject({
+      timestamp: currentSheet.timestamp! * 1_000,
+      instanceEmojis: ["ET"],
+    });
+  });
+
   it("returns no shares when the guild has no payout worksheet", async () => {
     await expect(
       getPayoutDashboardPendingShares(

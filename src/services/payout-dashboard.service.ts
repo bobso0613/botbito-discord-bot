@@ -18,17 +18,20 @@ export interface DashboardPendingShare {
   instanceEmojis: string[];
 }
 
-const isMatchingSignupSheet = (
+const getMatchingSignupSheetInstanceTypes = (
   sheet: SignupSheet,
   exportId: string,
-): boolean => {
-  if (exportId === getExportRunKey(sheet)) return true;
+): string[] | null => {
   const selectedTypes = Array.isArray(sheet.instanceType)
     ? sheet.instanceType
     : [sheet.instanceType];
-  return selectedTypes.some(
+  if (exportId === getExportRunKey(sheet)) {
+    return selectedTypes.filter((type): type is string => type != null);
+  }
+  const matchingType = selectedTypes.find(
     (type) => type != null && exportId === getExportRunKey(sheet, type),
   );
+  return matchingType == null ? null : [matchingType];
 };
 
 /** Reads pending shares from the exact spreadsheet columns linked by export ID. */
@@ -62,23 +65,18 @@ export const getPayoutDashboardPendingShares = async (
       if (amount == null) return [];
       const channelId = entry.signupChannelId ?? null;
       const storedSheet = channelId ? sheets[channelId] : undefined;
+      const selectedInstanceTypes = storedSheet
+        ? getMatchingSignupSheetInstanceTypes(storedSheet, id)
+        : null;
       const matchingSheet =
-        storedSheet && isMatchingSignupSheet(storedSheet, id)
-          ? storedSheet
-          : undefined;
+        storedSheet && selectedInstanceTypes ? storedSheet : undefined;
       const titleInstanceTypes = parseInstanceTypes(
         snapshot.title,
         instanceTypes,
       );
-      const selectedInstanceTypes =
-        matchingSheet?.instanceType == null
-          ? []
-          : Array.isArray(matchingSheet.instanceType)
-            ? matchingSheet.instanceType
-            : [matchingSheet.instanceType];
       const resolvedInstanceTypes = new Set(titleInstanceTypes);
       for (const type of instanceTypes) {
-        if (selectedInstanceTypes.includes(type.name)) {
+        if (selectedInstanceTypes?.includes(type.name)) {
           resolvedInstanceTypes.add(type);
         }
       }
