@@ -27,6 +27,8 @@ const filterAccessibleSignupSheetChannels =
   >();
 const validateBotOperationActor =
   jest.fn<typeof import("./operation.service.js").validateBotOperationActor>();
+const getBotDashboardScheduleSection =
+  jest.fn<typeof import("./dashboard.js").getBotDashboardScheduleSection>();
 
 jest.unstable_mockModule("./operation.service.js", () => ({
   executeSignupOperation,
@@ -38,6 +40,9 @@ jest.unstable_mockModule("./payout-operations.service.js", () => ({
   executeSignupExportOperation: jest.fn<() => Promise<unknown>>(),
   executeExportActionOperation: jest.fn<() => Promise<unknown>>(),
   executePayoutReleaseOperation: jest.fn<() => Promise<unknown>>(),
+}));
+jest.unstable_mockModule("./dashboard.js", () => ({
+  getBotDashboardScheduleSection,
 }));
 jest.unstable_mockModule("../utils/logger.js", () => ({
   logger: {
@@ -121,6 +126,7 @@ beforeEach(() => {
   });
   filterAccessibleSignupSheetChannels.mockResolvedValue(["channel-1"]);
   validateBotOperationActor.mockImplementation(() => undefined);
+  getBotDashboardScheduleSection.mockResolvedValue({ upcomingRuns: [] });
 });
 
 describe("internal bot operation boundary", () => {
@@ -277,5 +283,22 @@ describe("internal bot operation boundary", () => {
     await withToken(request(app).post("/internal/channel-access"))
       .send({ guildId: "guild-1", userId: "user-1", channelIds: [] })
       .expect(403, { error: "CHANNEL_ACCESS_FORBIDDEN" });
+  });
+
+  it("serves independently requested dashboard schedule sections", async () => {
+    const app = createInternalBotApi("private-token", readyClient);
+    await withToken(request(app).post("/internal/dashboard-schedules"))
+      .send({
+        guildId: "guild-1",
+        userId: "user-1",
+        section: "upcoming-runs",
+      })
+      .expect(200, { upcomingRuns: [] });
+    expect(getBotDashboardScheduleSection).toHaveBeenCalledWith(
+      readyClient,
+      "guild-1",
+      "user-1",
+      "upcoming-runs",
+    );
   });
 });

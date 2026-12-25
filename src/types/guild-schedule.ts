@@ -10,6 +10,8 @@ export interface GuildSchedule {
   timestamp: string;
   /** Signup channel display name. */
   channelName: string;
+  /** Signup channel identifier. */
+  channelId?: string;
   /** Direct URL to the signup channel. */
   channelUrl: string;
   /** Whether the invoking member is listed as signed up. */

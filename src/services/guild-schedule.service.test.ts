@@ -558,6 +558,7 @@ describe("getActiveGuildSchedules", () => {
       {
         title: "Earlier schedule",
         timestamp: "<t:3470905800:F>",
+        channelId: "earlier-schedule-channel",
         channelName: "endless-cellar-signup",
         channelUrl: "https://discord.com/channels/guild/earlier-schedule",
         isSignedUp: false,
@@ -568,6 +569,7 @@ describe("getActiveGuildSchedules", () => {
       {
         title: "New schedule",
         timestamp: "<t:4070905800:F>",
+        channelId: "schedule-channel",
         channelName: "wolfchev-signup",
         channelUrl: "https://discord.com/channels/guild/schedule",
         isSignedUp: false,
@@ -1073,7 +1075,7 @@ describe("getActiveGuildSchedules", () => {
       [],
       undefined,
       undefined,
-      true,
+      { includePast: true },
     );
 
     expect(schedules.map((schedule) => schedule.title)).toEqual([
@@ -1136,7 +1138,7 @@ describe("getActiveGuildSchedules", () => {
       [],
       undefined,
       undefined,
-      true,
+      { includePast: true },
     );
 
     expect(schedules).toEqual([]);
@@ -1202,7 +1204,7 @@ describe("getActiveGuildSchedules", () => {
       [],
       undefined,
       undefined,
-      true,
+      { includePast: true },
     );
 
     expect(schedules.map((schedule) => schedule.title)).toEqual([
@@ -1260,7 +1262,7 @@ describe("getActiveGuildSchedules", () => {
       [],
       undefined,
       undefined,
-      true,
+      { includePast: true },
     );
 
     expect(schedules.map((schedule) => schedule.title)).toEqual([

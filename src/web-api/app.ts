@@ -15,6 +15,8 @@ import type {
   PayoutDetails,
   PayoutSummary,
 } from "../types/payout.js";
+import type { DashboardPendingShare } from "../services/payout-dashboard.service.js";
+import type { DashboardTipsResponse } from "../services/tip-dashboard.service.js";
 import type { ExportHistory } from "../types/signup-export.js";
 import type { SignupSheet } from "../types/signup-sheet.js";
 import type { PayoutStats } from "../types/stats.js";
@@ -37,6 +39,8 @@ import type {
 } from "../internal-bot/types.js";
 import {
   emptyPayoutSummary,
+  toPayoutDetailsDto,
+  toPayoutSummaryDto,
   toDashboardExports,
   toDashboardPayouts,
   toDashboardSettings,
@@ -71,6 +75,14 @@ export interface WebApiDependencies {
     guildId: string,
     discordTag: string,
   ): Promise<{ personal: PayoutStats; guild: PayoutStats }>;
+  readPayoutPendingShares(
+    guildId: string,
+    discordTag: string,
+  ): Promise<DashboardPendingShare[]>;
+  readDashboardTips(
+    guildId: string,
+    userId: string,
+  ): Promise<DashboardTipsResponse>;
   botOperations: BotOperationClient;
 }
 
@@ -552,18 +564,55 @@ export const createWebApi = (options: WebApiOptions) => {
   const dashboardPayouts = async (request: Request) => {
     const guildId = request.params.guildId as string;
     const user = (request as AuthenticatedRequest).session.user;
-    const [pending, shareReady, distributed] = payoutGuildIds.has(guildId)
-      ? await Promise.all([
-          readPayoutSummary(guildId, "pending"),
-          readPayoutSummary(guildId, "shareReady"),
-          readPayoutSummary(guildId, "distributed"),
-        ])
-      : [
-          emptyPayoutSummary("pending"),
-          emptyPayoutSummary("shareReady"),
-          emptyPayoutSummary("distributed"),
-        ];
-    return toDashboardPayouts(user, pending, shareReady, distributed);
+    if (!payoutGuildIds.has(guildId)) {
+      return toDashboardPayouts(
+        user,
+        emptyPayoutSummary("pending"),
+        emptyPayoutSummary("shareReady"),
+        emptyPayoutSummary("distributed"),
+      );
+    }
+
+    const reads = await Promise.allSettled([
+      options.dependencies.readPayoutDetails(
+        guildId,
+        user.tag ?? user.username,
+      ),
+      readPayoutSummary(guildId, "pending"),
+      readPayoutSummary(guildId, "shareReady"),
+      readPayoutSummary(guildId, "distributed"),
+    ] as const);
+    const fulfilled = reads.some((result) => result.status === "fulfilled");
+    if (!fulfilled) {
+      throw reads[0].status === "rejected"
+        ? reads[0].reason
+        : new Error("All payout dashboard reads failed.");
+    }
+    const [personalDetailsResult, pendingResult, shareReadyResult, distributedResult] =
+      reads;
+    const readSummary = (
+      result: PromiseSettledResult<PayoutSummary>,
+      amount: PayoutAmount,
+    ): PayoutSummary => {
+      if (result.status === "fulfilled") return result.value;
+      logger.warn(`Could not load ${amount} dashboard payout summary:`, result.reason);
+      return emptyPayoutSummary(amount);
+    };
+    if (personalDetailsResult.status === "rejected") {
+      logger.warn(
+        "Could not load personal dashboard payout details:",
+        personalDetailsResult.reason,
+      );
+    }
+    return toDashboardPayouts(
+      user,
+      readSummary(pendingResult, "pending"),
+      readSummary(shareReadyResult, "shareReady"),
+      readSummary(distributedResult, "distributed"),
+      personalDetailsResult.status === "fulfilled"
+        ? personalDetailsResult.value
+        : undefined,
+    );
   };
   const dashboardSignups = async (request: Request) => {
     const guildId = request.params.guildId as string;
@@ -638,6 +687,54 @@ export const createWebApi = (options: WebApiOptions) => {
     "/api/guilds/:guildId/dashboard/exports",
     asyncRoute(async (request, response) => {
       await sendDashboardSection(response, dashboardExports(request));
+    }),
+  );
+  for (const section of [
+    "upcoming-runs",
+    "available-runs",
+    "cooldowns",
+  ] as const) {
+    app.get(
+      `/api/guilds/:guildId/dashboard/${section}`,
+      asyncRoute(async (request, response) => {
+        const guildId = request.params.guildId as string;
+        if (!requireSignupGuild(response, guildId)) return;
+        const user = (request as AuthenticatedRequest).session.user;
+        response.json(
+          await options.dependencies.botOperations.getDashboardScheduleSection(
+            guildId,
+            user.id,
+            section,
+          ),
+        );
+      }),
+    );
+  }
+  app.get(
+    "/api/guilds/:guildId/dashboard/pending-shares",
+    asyncRoute(async (request, response) => {
+      const guildId = request.params.guildId as string;
+      if (!requirePayoutGuild(response, guildId)) return;
+      const user = (request as AuthenticatedRequest).session.user;
+      response.json({
+        pendingShares: (
+          await options.dependencies.readPayoutPendingShares(
+            guildId,
+            user.tag ?? user.username,
+          )
+        ).map((share) => ({ ...share, amount: Math.trunc(share.amount) })),
+      });
+    }),
+  );
+  app.get(
+    "/api/guilds/:guildId/dashboard/tips",
+    asyncRoute(async (request, response) => {
+      const guildId = request.params.guildId as string;
+      if (!requirePayoutGuild(response, guildId)) return;
+      const user = (request as AuthenticatedRequest).session.user;
+      response.json(
+        await options.dependencies.readDashboardTips(guildId, user.id),
+      );
     }),
   );
   app.get(
@@ -884,9 +981,11 @@ export const createWebApi = (options: WebApiOptions) => {
       if (!requirePayoutGuild(response, guildId)) return;
       const user = (request as AuthenticatedRequest).session.user;
       response.json(
-        await options.dependencies.readPayoutDetails(
-          guildId,
-          user.tag ?? user.username,
+        toPayoutDetailsDto(
+          await options.dependencies.readPayoutDetails(
+            guildId,
+            user.tag ?? user.username,
+          ),
         ),
       );
     }),
@@ -906,7 +1005,7 @@ export const createWebApi = (options: WebApiOptions) => {
         response.status(400).json({ error: "INVALID_PAYOUT_AMOUNT" });
         return;
       }
-      response.json(await readPayoutSummary(guildId, amount));
+      response.json(toPayoutSummaryDto(await readPayoutSummary(guildId, amount)));
     }),
   );
 
