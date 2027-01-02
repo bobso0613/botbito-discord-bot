@@ -25,6 +25,8 @@ export interface PayoutStatsLookup {
   amount: StatsAmount;
   instanceTypes?: readonly InstanceType[];
   discordTag?: string;
+  /** Verified tags representing the same authenticated Discord user. */
+  discordTags?: readonly string[];
   includeRanking?: boolean;
   /** Resolved guild display names keyed by normalized Discord username. */
   displayNameByDiscordTag?: ReadonlyMap<string, string>;
@@ -111,6 +113,16 @@ const normalizeDiscordTag = (discordTag: string): string =>
 const normalizeTargetTag = (discordTag?: string): string | undefined =>
   discordTag ? normalizeDiscordTag(discordTag) : undefined;
 
+const normalizeTargetTags = (
+  lookup: Pick<PayoutStatsLookup, "discordTag" | "discordTags">,
+): ReadonlySet<string> | undefined => {
+  const tags = [
+    ...(lookup.discordTag ? [lookup.discordTag] : []),
+    ...(lookup.discordTags ?? []),
+  ].map(normalizeDiscordTag).filter(Boolean);
+  return tags.length ? new Set(tags) : undefined;
+};
+
 const getWorksheetGrid = (
   spreadsheet: sheets_v4.Schema$Spreadsheet,
   worksheet: string,
@@ -179,10 +191,19 @@ const getRunStatsByParticipant = (
 
 const aggregateRunStats = (
   statsByParticipant: ReadonlyMap<string, ParticipantRunStats>,
-  targetTag?: string,
+  targetTags?: ReadonlySet<string>,
 ): ParticipantRunStats => {
-  if (targetTag) {
-    return statsByParticipant.get(targetTag) ?? { amount: 0, joined: false };
+  if (targetTags) {
+    return [...targetTags].reduce<ParticipantRunStats>(
+      (total, tag) => {
+        const stats = statsByParticipant.get(tag);
+        if (!stats) return total;
+        total.amount += stats.amount;
+        total.joined ||= stats.joined;
+        return total;
+      },
+      { amount: 0, joined: false },
+    );
   }
   return [...statsByParticipant.values()].reduce<ParticipantRunStats>(
     (total, stats) => ({
@@ -227,10 +248,13 @@ const getPlayerAmountTotals = (
 
 const getPersonalStanding = (
   playerAmounts: ReadonlyMap<string, number>,
-  targetTag?: string,
+  targetTags?: ReadonlySet<string>,
 ): NonNullable<PayoutStatsOverall["personalStanding"]> | undefined => {
-  if (!targetTag) return undefined;
-  const personalAmount = playerAmounts.get(targetTag) ?? 0;
+  if (!targetTags) return undefined;
+  const personalAmount = [...targetTags].reduce(
+    (total, tag) => total + (playerAmounts.get(tag) ?? 0),
+    0,
+  );
   const guildAmount = [...playerAmounts.values()].reduce(
     (total, amount) => total + amount,
     0,
@@ -240,9 +264,13 @@ const getPersonalStanding = (
     impactPercent: guildAmount === 0 ? 0 : (personalAmount / guildAmount) * 100,
     rank:
       1 +
-      [...playerAmounts.values()].filter((amount) => amount > personalAmount)
-        .length,
-    playerCount: playerAmounts.size + (playerAmounts.has(targetTag) ? 0 : 1),
+      [...playerAmounts].filter(
+        ([tag, amount]) => !targetTags.has(tag) && amount > personalAmount,
+      ).length,
+    playerCount:
+      playerAmounts.size -
+      [...targetTags].filter((tag) => playerAmounts.has(tag)).length +
+      1,
   };
 };
 
@@ -282,11 +310,11 @@ const getRankedPlayers = (
   });
 };
 
-/** Reads color-coded share amounts and optional top-ten rankings from the configured guild worksheet. */
-export const getPayoutStats = async (
+const calculatePayoutStats = (
+  spreadsheet: sheets_v4.Schema$Spreadsheet,
   lookup: PayoutStatsLookup,
-): Promise<PayoutStats> => {
-  const spreadsheet = await readPayoutSpreadsheet(lookup.worksheet);
+  targetTags: ReadonlySet<string> | undefined,
+): PayoutStats => {
   const grid = getWorksheetGrid(spreadsheet, lookup.worksheet);
   const titleRow = grid[4] ?? [];
   const boundaryColumn = getRunBoundary(titleRow);
@@ -303,7 +331,6 @@ export const getPayoutStats = async (
   };
   const playerAmounts = getPlayerAmountTotals(grid);
   const selectedColors = getSelectedColors(lookup.amount);
-  const targetTag = normalizeTargetTag(lookup.discordTag);
 
   for (let column = 5; column < boundaryColumn; column += 1) {
     const title = cellText(titleRow[column]).trim();
@@ -324,19 +351,19 @@ export const getPayoutStats = async (
         (playerAmounts.get(discordTag) ?? 0) + runStats.amount,
       );
     }
-    const runStats = aggregateRunStats(runStatsByParticipant, targetTag);
+    const runStats = aggregateRunStats(runStatsByParticipant, targetTags);
     overall.amount += runStats.amount;
     overall.totalRuns += 1;
     if (runStats.joined) overall.joinedRuns += 1;
     addRunAmounts(categories, runTypes, runStats.amount, runStats.joined);
   }
 
-  const standingTag =
-    targetTag ??
-    (lookup.includeRanking
-      ? normalizeTargetTag(lookup.rankingViewerTag)
+  const standingTags =
+    targetTags ??
+    (lookup.includeRanking && lookup.rankingViewerTag
+      ? new Set([normalizeTargetTag(lookup.rankingViewerTag)!])
       : undefined);
-  overall.personalStanding = getPersonalStanding(playerAmounts, standingTag);
+  overall.personalStanding = getPersonalStanding(playerAmounts, standingTags);
 
   return {
     amount: lookup.amount,
@@ -350,5 +377,28 @@ export const getPayoutStats = async (
           ),
         }
       : {}),
+  };
+};
+
+/** Reads color-coded share amounts and optional top-ten rankings from the configured guild worksheet. */
+export const getPayoutStats = async (
+  lookup: PayoutStatsLookup,
+): Promise<PayoutStats> =>
+  calculatePayoutStats(
+    await readPayoutSpreadsheet(lookup.worksheet),
+    lookup,
+    normalizeTargetTags(lookup),
+  );
+
+/** Reads personal and guild statistics from one immutable worksheet snapshot. */
+export const getPayoutStatsPair = async (
+  lookup: PayoutStatsLookup,
+): Promise<{ personal: PayoutStats; guild: PayoutStats }> => {
+  const targetTags = normalizeTargetTags(lookup);
+  if (!targetTags) throw new Error("At least one payout Discord tag is required.");
+  const spreadsheet = await readPayoutSpreadsheet(lookup.worksheet);
+  return {
+    personal: calculatePayoutStats(spreadsheet, lookup, targetTags),
+    guild: calculatePayoutStats(spreadsheet, lookup, undefined),
   };
 };

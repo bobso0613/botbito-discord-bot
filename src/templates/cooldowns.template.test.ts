@@ -36,6 +36,27 @@ describe("Cooldowns Template", () => {
       expect(result).toBe("🔥 Eternal Bastion - **1** out of **2**");
     });
 
+    it.each([
+      { count: 1, struck: false },
+      { count: 2, struck: true },
+      { count: 3, struck: true },
+    ])("strikes finite attempts only at or above the limit: $count", ({
+      count,
+      struck,
+    }) => {
+      const result = formatCooldownEntry(
+        {
+          name: "Test Instance",
+          keywords: [],
+          emoji: "T",
+          maxAttempts: 2,
+        },
+        count,
+      );
+      expect(result.startsWith("~~")).toBe(struck);
+      expect(result.endsWith("~~")).toBe(struck);
+    });
+
     it("should format Others correctly", () => {
       const others = COOLDOWN_INSTANCE_TYPES.find((t) => t.name === "Others");
       const result = formatCooldownEntry(others ?? null, 5);

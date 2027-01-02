@@ -1,6 +1,10 @@
 import type { Client, Guild, GuildMember } from "discord.js";
 import { DISCORD_SETTINGS } from "../config/discord-settings.js";
-import { countCooldowns } from "../utils/cooldowns.js";
+import {
+  countCooldowns,
+  mergeGuildCooldownCounts,
+  type GuildCooldownCounts,
+} from "../utils/cooldowns.js";
 import { getScheduleWeekWindow } from "../utils/guild-schedule.js";
 import { getActiveGuildSchedules } from "../services/guild-schedule.service.js";
 import { getGuildSignupSheets } from "../services/signup-sheet.service.js";
@@ -125,7 +129,43 @@ const mapRuns = async (
   });
 };
 
-/** Resolves one independently callable schedule/cooldown dashboard section. */
+const readGuildCooldownCounts = async (
+  guild: Guild,
+  member: GuildMember,
+  timeWindow: ReturnType<typeof getScheduleWeekWindow>,
+): Promise<GuildCooldownCounts> => {
+  const schedules = (await readSchedules(guild, member, "cooldowns", timeWindow))
+    .filter((schedule) => schedule.isSignedUp || schedule.isReserve)
+    .map((schedule) => ({ ...schedule, guildName: guild.name }));
+  const instanceTypes =
+    DISCORD_SETTINGS.cooldownInstanceTypesByGuild[guild.id] ?? [];
+  return {
+    instanceTypes,
+    counts: countCooldowns(
+      schedules,
+      instanceTypes,
+      DISCORD_SETTINGS.multiplierInstanceTypesByGuild[guild.id] ?? [],
+    ),
+  };
+};
+
+const isInaccessibleGuildError = (error: unknown): boolean => {
+  if (typeof error !== "object" || error === null || !("code" in error))
+    return false;
+  const code = error.code;
+  return (
+    code === "FORBIDDEN" ||
+    code === 10004 ||
+    code === 10007 ||
+    code === 50001 ||
+    code === 50013
+  );
+};
+
+/**
+ * Resolves one independently callable schedule section.
+ * Cooldowns combine counts from every configured schedule guild the member can access.
+ */
 export const getBotDashboardScheduleSection = async (
   client: Client,
   guildId: string,
@@ -135,29 +175,54 @@ export const getBotDashboardScheduleSection = async (
   const { guild, member } = await readMember(client, guildId, userId);
   if (section === "cooldowns") {
     const week = getScheduleWeekWindow();
-    const schedules = (await readSchedules(guild, member, section, week)).filter(
-      (schedule) => schedule.isSignedUp || schedule.isReserve,
+    const configuredGuildIds = Object.keys(
+      DISCORD_SETTINGS.guildScheduleSourceByGuild,
     );
-    const instanceTypes =
-      DISCORD_SETTINGS.cooldownInstanceTypesByGuild[guildId] ?? [];
-    const counts = countCooldowns(
-      schedules.map((schedule) => ({ ...schedule, guildName: guild.name })),
-      instanceTypes,
-      DISCORD_SETTINGS.multiplierInstanceTypesByGuild[guildId] ?? [],
+    const guildCounts = (
+      await Promise.all(
+        configuredGuildIds.map(async (configuredGuildId) => {
+          try {
+            const { guild: configuredGuild, member: configuredMember } =
+              configuredGuildId === guildId
+                ? { guild, member }
+                : await readMember(client, configuredGuildId, userId);
+            return await readGuildCooldownCounts(
+              configuredGuild,
+              configuredMember,
+              week,
+            );
+          } catch (error) {
+            if (
+              configuredGuildId === guildId ||
+              !isInaccessibleGuildError(error)
+            )
+              throw error;
+            return null;
+          }
+        }),
+      )
+    ).filter((counts): counts is GuildCooldownCounts => counts !== null);
+    const mergedCounts = mergeGuildCooldownCounts(guildCounts);
+    const sortedInstances = Array.from(mergedCounts.values()).sort(
+      (left, right) => {
+        if (left.type?.name === "Others") return 1;
+        if (right.type?.name === "Others") return -1;
+        return (left.type?.name ?? "").localeCompare(right.type?.name ?? "");
+      },
     );
     return {
       cooldowns: {
         rangeStart: week.start.toISOString(),
         rangeEnd: week.end.toISOString(),
-        instances: instanceTypes.map((type) => ({
-          name: type.name,
-          emoji: type.emoji,
-          attempts: counts.get(type.name)?.count ?? 0,
-          maximumAttempts: type.maxAttempts,
+        instances: sortedInstances.map(({ type, count }) => ({
+          name: type?.name ?? "Others",
+          emoji: type?.emoji,
+          attempts: count,
+          maximumAttempts: type?.maxAttempts ?? 0,
           availableAt: week.end.toISOString(),
         })),
         disclaimer:
-          "Only this server's accessible schedules are counted; in-game lockouts may differ.",
+          "Counts include all applicable Botbito servers you can access; in-game lockouts may differ.",
       },
     };
   }

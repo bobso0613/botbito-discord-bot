@@ -19,6 +19,7 @@ import {
 import { PayoutFinalizationAmountsNotReadyError } from "../utils/payout-sheet-export.js";
 import { sortPayouts } from "../utils/payout-summary.js";
 import { readCombinedPayoutSheetRows } from "./google-sheets.service.js";
+import { normalizePayoutTag } from "../utils/payout-identity.js";
 
 export type {
   PayoutAmount,
@@ -48,15 +49,36 @@ export const getPayoutDetails = async (
   const rows = await readCombinedPayoutSheetRows();
   const [guildRow = [], statusRow = [], ...playerRows] = rows;
   const guildStartColumn = findGuildStartColumn(guildRow, lookup.guildId);
-  const payoutRow = findPayoutRow(playerRows, lookup.discordTag);
+  const tags = [
+    ...(lookup.discordTag ? [lookup.discordTag] : []),
+    ...(lookup.discordTags ?? []),
+  ].map(normalizePayoutTag).filter(Boolean);
+  if (!tags.length) throw new Error("At least one payout Discord tag is required.");
+  const normalizedTags = new Set(tags);
+  const matchingRows = playerRows.filter((row) =>
+    normalizedTags.has(normalizePayoutTag(row[0] ?? "")),
+  );
+  const payoutRows =
+    lookup.discordTags === undefined
+      ? matchingRows.slice(0, 1)
+      : matchingRows.filter(
+          (row, index, rows) =>
+            rows.findIndex(
+              (candidate) =>
+                normalizePayoutTag(candidate[0] ?? "") ===
+                normalizePayoutTag(row[0] ?? ""),
+            ) === index,
+        );
 
   const payoutValues = PAYOUT_HEADERS.map((header) => {
-    if (guildStartColumn === -1 || !payoutRow) return 0;
-
+    if (guildStartColumn === -1 || !payoutRows.length) return 0;
     const statusColumn = statusRow.findIndex(
       (value, index) => index >= guildStartColumn && value.trim() === header,
     );
-    return parseAvailablePayout(payoutRow[statusColumn]);
+    return payoutRows.reduce(
+      (total, payoutRow) => total + parseAvailablePayout(payoutRow[statusColumn]),
+      0,
+    );
   });
 
   return {
@@ -76,6 +98,9 @@ export const getPayoutDetails = async (
 export const getClaimablePayoutBalance = async (
   lookup: PayoutLookup,
 ): Promise<number> => {
+  if (!lookup.discordTag) {
+    throw new Error("A single payout Discord tag is required.");
+  }
   const [guildRow = [], statusRow = [], ...playerRows] =
     await readCombinedPayoutSheetRows();
   const start = findGuildStartColumn(guildRow, lookup.guildId);

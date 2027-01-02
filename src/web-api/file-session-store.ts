@@ -7,6 +7,7 @@ import {
 } from "node:crypto";
 import {
   mkdir,
+  readdir,
   readFile,
   rename,
   rm,
@@ -167,7 +168,6 @@ export class FileSessionStore extends session.Store {
 
   private async pruneExpired(): Promise<void> {
     try {
-      const { readdir } = await import("node:fs/promises");
       const entries = await readdir(this.directory, { withFileTypes: true });
       await Promise.all(
         entries

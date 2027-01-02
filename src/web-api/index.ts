@@ -11,14 +11,14 @@ import {
   reloadDiscordSettings,
 } from "../config/discord-settings.js";
 import { getGuildSettings } from "../services/guild-settings.service.js";
-import {
-  getPayoutDetails,
-  getPayoutSummary,
-} from "../services/payout.service.js";
+import { getPayoutSummary } from "../services/payout.service.js";
 import { getGuildSignupExports } from "../services/signup-export.service.js";
 import { getGuildSignupSheets } from "../services/signup-sheet.service.js";
-import { getPayoutStats } from "../services/stats.service.js";
-import { getPayoutDashboardPendingShares } from "../services/payout-dashboard.service.js";
+import {
+  getPayoutDashboardDetails,
+  getPayoutDashboardPendingShares,
+  getPayoutDashboardStats,
+} from "../services/payout-dashboard.service.js";
 import { getDashboardTips } from "../services/tip-dashboard.service.js";
 import { logger } from "../utils/logger.js";
 import { createWebApi } from "./app.js";
@@ -102,37 +102,17 @@ const app = createWebApi({
     readGuildSettings: getGuildSettings,
     readSignupSheets: getGuildSignupSheets,
     readSignupExports: getGuildSignupExports,
-    readPayoutDetails: (guildId, discordTag) =>
-      getPayoutDetails({ guildId, discordTag }),
+    readPayoutDetails: getPayoutDashboardDetails,
     readPayoutSummary: getPayoutSummary,
-    readPayoutStats: async (guildId, discordTag) => {
-      const configuredWorksheet = DISCORD_SETTINGS.payoutWorksheets?.[guildId];
-      if (!configuredWorksheet) {
-        throw new Error("Payout worksheet is not configured.");
-      }
-      const instanceTypes =
-        DISCORD_SETTINGS.cooldownInstanceTypesByGuild[guildId];
-      const options = {
-        worksheet: configuredWorksheet,
-        amount: "overall" as const,
-        instanceTypes,
-      };
-      return {
-        personal: await getPayoutStats({
-          ...options,
-          discordTag,
-        }),
-        guild: await getPayoutStats(options),
-      };
-    },
-    readPayoutPendingShares: async (guildId, discordTag) => {
+    readPayoutStats: getPayoutDashboardStats,
+    readPayoutPendingShares: async (guildId, userId) => {
       const [exports, sheets] = await Promise.all([
         getGuildSignupExports(guildId),
         getGuildSignupSheets(guildId),
       ]);
       return getPayoutDashboardPendingShares(
         guildId,
-        discordTag,
+        userId,
         exports,
         sheets,
       );

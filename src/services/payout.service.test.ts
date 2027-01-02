@@ -36,6 +36,41 @@ describe("payout service", () => {
       currency: "z",
     });
   });
+  it("sums case-insensitive aliases once from one Combined read", async () => {
+    readCombinedPayoutSheetRows.mockResolvedValueOnce([
+      ...sheetRows,
+      ["Alice", "25", "50", "75", "", "0"],
+      ["@ALICE-OLD", "5", "10", "15", "", "0"],
+    ]);
+
+    await expect(
+      getPayoutDetails({
+        guildId: "guild-a",
+        discordTags: ["@alice", "ALICE", "alice-old"],
+      }),
+    ).resolves.toEqual({
+      pending: 105,
+      shareReady: 210,
+      distributed: 315,
+      currency: "z",
+    });
+    expect(readCombinedPayoutSheetRows).toHaveBeenCalledTimes(1);
+  });
+  it("preserves first-row behavior for existing single-tag lookups", async () => {
+    readCombinedPayoutSheetRows.mockResolvedValueOnce([
+      ...sheetRows,
+      ["@Alice", "999", "999", "999", "", "0"],
+    ]);
+
+    await expect(
+      getPayoutDetails({ guildId: "guild-a", discordTag: "alice" }),
+    ).resolves.toEqual({
+      pending: 100,
+      shareReady: 200,
+      distributed: 300,
+      currency: "z",
+    });
+  });
   it.each(["Loading...", "#ERROR!", "#REF!", "#VALUE!"])(
       "does not display %s as a zero payout or omit it from a summary",
       async (value) => {

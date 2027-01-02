@@ -14,7 +14,8 @@ jest.unstable_mockModule("./google-sheets.service.js", () => ({
   readPayoutSpreadsheet,
 }));
 
-const { getPayoutStats } = await import("./stats.service.js");
+const { getPayoutStats, getPayoutStatsPair } =
+  await import("./stats.service.js");
 
 const textCell = (value: string): sheets_v4.Schema$CellData => ({
   effectiveValue: { stringValue: value },
@@ -82,6 +83,45 @@ const instanceTypes: InstanceType[] = [
 describe("payout statistics service", () => {
   beforeEach(() => {
     readPayoutSpreadsheet.mockResolvedValue(buildSpreadsheet());
+  });
+
+  it("aggregates aliases without multiplying run counts and reads once", async () => {
+    const spreadsheet = buildSpreadsheet();
+    const rows = spreadsheet.sheets![0]!.data![0]!.rowData!;
+    rows.push({ values: [] });
+    rows[11]!.values![2] = textCell("@ALICE-OLD");
+    rows[11]!.values![5] = amountCell(500, PENDING_SHARE_COLOR);
+    rows[11]!.values![8] = amountCell(300, PENDING_SHARE_COLOR);
+    readPayoutSpreadsheet.mockResolvedValue(spreadsheet);
+
+    const result = await getPayoutStatsPair({
+      worksheet: "Guild 2026",
+      amount: "pending",
+      instanceTypes,
+      discordTags: ["alice", "@ALICE", "alice-old"],
+    });
+
+    expect(readPayoutSpreadsheet).toHaveBeenCalledTimes(1);
+    expect(result.personal.overall).toMatchObject({
+      amount: 12_034.9,
+      joinedRuns: 3,
+      totalRuns: 4,
+    });
+    expect(result.guild.overall).toMatchObject({
+      amount: 32_034.9,
+      joinedRuns: 4,
+      totalRuns: 4,
+    });
+  });
+
+  it("requires at least one verified tag for a personal/guild pair", async () => {
+    await expect(
+      getPayoutStatsPair({
+        worksheet: "Guild 2026",
+        amount: "pending",
+      }),
+    ).rejects.toThrow("tag");
+    expect(readPayoutSpreadsheet).not.toHaveBeenCalled();
   });
 
   it("matches combined initials and historical titles for one user", async () => {
