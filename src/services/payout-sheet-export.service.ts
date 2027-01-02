@@ -1499,6 +1499,7 @@ const synchronizeEntry = async (
       "Google Sheets is already synchronized.",
     );
   }
+  let fetchedCurrentMembers = false;
   if (!snapshot.members && (snapshot.mode !== "vendor" || recovery?.column)) {
     snapshot.members = await Promise.all(
       snapshot.userIds.map(async (userId) => {
@@ -1513,6 +1514,7 @@ const synchronizeEntry = async (
         };
       }),
     );
+    fetchedCurrentMembers = true;
     await persist();
   }
   await retainHistoricalIdentities(entry, snapshot, history, persist);
@@ -1533,7 +1535,11 @@ const synchronizeEntry = async (
   snapshot.previousPendingRoster = undefined;
   snapshot.pendingRosters = undefined;
   await persist();
-  await recordPayoutIdentities(guild.id, snapshot.members);
+  await recordPayoutIdentities(
+    guild.id,
+    snapshot.members,
+    !fetchedCurrentMembers,
+  );
   return updatePayoutSheetStarter(
     guild,
     worksheet,

@@ -57,10 +57,11 @@ Back up the file first, stop the bot/web API while editing, and verify that the
 record's Discord ID really owns the sheet tag. Do not assign the same tag or
 alias to multiple IDs. Put an incorrect historical alias in `ignoredAliases`
 when repairing a conflict so later read-only backfills do not restore it. A
-fresh tip or newly synchronized export can establish a retained or ignored tag
-as current again when the member genuinely changes back to that Discord
-username. A retry of an already-synchronized export remains a historical
-backfill and cannot move `currentTag`.
+fresh tip or export synchronization that freshly fetches the member from
+Discord can establish a retained or ignored tag as current again when the
+member genuinely changes back to that username. Vendor edits, pending-export
+retries, and column recoveries that reuse saved export members remain
+historical backfills and cannot move `currentTag`.
 
 If an administrator confirms that an ignored tag is now the member's genuine
 current username, remove it from `ignoredAliases`. A fresh tip or export will
