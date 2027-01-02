@@ -298,19 +298,28 @@ describe("getPayoutDashboardPendingShares", () => {
     expect(readPendingPayoutShareAmount).toHaveBeenCalledTimes(1);
   });
 
-  it("propagates unexpected pending-share read failures", async () => {
-    readPendingPayoutShareAmount.mockImplementation(() => {
-      throw new Error("Malformed payout column");
-    });
+  it("skips a broken export without hiding valid pending shares", async () => {
+    readPendingPayoutShareAmount.mockImplementation(
+      (_spreadsheet, _worksheet, identifier) => {
+        if (identifier === "broken") throw new Error("Malformed payout column");
+        return 2_000;
+      },
+    );
 
     await expect(
       getPayoutDashboardPendingShares(
         "guild",
         "user",
-        { broken: entry("broken") },
+        {
+          broken: entry("broken"),
+          valid: entry("valid"),
+        },
         {},
       ),
-    ).rejects.toThrow("Malformed payout column");
+    ).resolves.toEqual({
+      personalAvailable: true,
+      pendingShares: [expect.objectContaining({ id: "valid", amount: 2_000 })],
+    });
   });
 
   it("does not reuse timestamp or instance metadata from a newer signup sheet", async () => {

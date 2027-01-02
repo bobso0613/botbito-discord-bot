@@ -56,10 +56,20 @@ private identity file. It uses:
 Back up the file first, stop the bot/web API while editing, and verify that the
 record's Discord ID really owns the sheet tag. Do not assign the same tag or
 alias to multiple IDs. Put an incorrect historical alias in `ignoredAliases`
-when repairing a conflict so later read-only backfills do not restore it.
-Missing, malformed, or conflicting mappings make the affected guild's personal
-data unavailable; malformed identity JSON fails closed for every member in that
-guild. They are never treated as zero.
+when repairing a conflict so later read-only backfills do not restore it. A
+fresh tip or newly synchronized export can establish a retained or ignored tag
+as current again when the member genuinely changes back to that Discord
+username. A retry of an already-synchronized export remains a historical
+backfill and cannot move `currentTag`.
+
+If an administrator confirms that an ignored tag is now the member's genuine
+current username, remove it from `ignoredAliases`. A fresh tip or export will
+then move it to `currentTag`; to repair the mapping immediately, set it as
+`currentTag`, move the former current tag into `aliases`, and remove it from
+`ignoredAliases`. Keep the tag in only one user's mapping. Missing, malformed,
+or conflicting mappings make the affected guild's personal data unavailable;
+malformed identity JSON fails closed for every member in that guild. They are
+never treated as zero.
 
 For an uncertain result, do not repeat the command. An administrator must inspect the ledger entry, the sheet's `botbito-tip-id` marker and both users' balances, remove any marked temporary column before Unclaimed if still present, and wait for any in-flight write to settle. Reconcile manually: mark the ledger entry confirmed only if the transfer is verified, or rejected only if verified unapplied or fully reversed. Back up the ledger before editing. Then restart the bot to clear the shared payout write block. A confirmed transfer with a failed final ledger save remains pending/uncertain and needs the same reconciliation; no automatic resend or rollback is attempted. Run only one bot writer and avoid manual sheet changes during transfers.
 

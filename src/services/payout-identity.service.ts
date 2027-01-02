@@ -111,10 +111,16 @@ const mergeIdentity = (
   if (!updateCurrent && ignored.has(normalizedTag)) return;
   const aliases = new Set(existing.aliases.map(normalizePayoutTag).filter(Boolean));
   if (updateCurrent) {
-    if (ignored.has(normalizedTag) || aliases.has(normalizedTag)) return;
     const previousTag = normalizePayoutTag(existing.currentTag);
     if (previousTag && previousTag !== normalizedTag) aliases.add(previousTag);
     existing.currentTag = discordTag;
+    if (ignored.has(normalizedTag)) {
+      const remainingIgnored = (existing.ignoredAliases ?? []).filter(
+        (tag) => normalizePayoutTag(tag) !== normalizedTag,
+      );
+      if (remainingIgnored.length) existing.ignoredAliases = remainingIgnored;
+      else delete existing.ignoredAliases;
+    }
   }
   aliases.add(normalizedTag);
   aliases.delete(normalizePayoutTag(existing.currentTag));

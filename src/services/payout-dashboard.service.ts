@@ -17,6 +17,7 @@ import { getPayoutStats, getPayoutStatsPair } from "./stats.service.js";
 import type { PayoutDetails } from "../types/payout.js";
 import type { PayoutStats } from "../types/stats.js";
 import type { PayoutIdentityParticipant } from "../types/payout-identity.js";
+import { logger } from "../utils/logger.js";
 import { getGuildSignupExports } from "./signup-export.service.js";
 
 export interface DashboardPendingShare {
@@ -166,51 +167,56 @@ export const getPayoutDashboardPendingShares = async (
     const participantIds =
       entry.participantUserIds ?? entry.sheetsSync?.userIds ?? [];
     if (!participantIds.includes(userId)) return [];
-    let amount: number | null = null;
-    for (const discordTag of tags) {
-      amount = readPendingPayoutShareAmount(
-        spreadsheet,
-        worksheet,
-        snapshot.identifier,
-        discordTag,
-      );
-      if (amount != null) break;
-    }
-    if (amount == null) return [];
-    const channelId = entry.signupChannelId ?? null;
-    const storedSheet = channelId ? sheets[channelId] : undefined;
-    const selectedInstanceTypes = storedSheet
-      ? getMatchingSignupSheetInstanceTypes(storedSheet, id)
-      : null;
-    const matchingSheet =
-      storedSheet && selectedInstanceTypes ? storedSheet : undefined;
-    const titleInstanceTypes = parseInstanceTypes(
-      snapshot.title,
-      instanceTypes,
-    );
-    const resolvedInstanceTypes = new Set(titleInstanceTypes);
-    for (const type of instanceTypes) {
-      if (selectedInstanceTypes?.includes(type.name)) {
-        resolvedInstanceTypes.add(type);
+    try {
+      let amount: number | null = null;
+      for (const discordTag of tags) {
+        amount = readPendingPayoutShareAmount(
+          spreadsheet,
+          worksheet,
+          snapshot.identifier,
+          discordTag,
+        );
+        if (amount != null) break;
       }
+      if (amount == null) return [];
+      const channelId = entry.signupChannelId ?? null;
+      const storedSheet = channelId ? sheets[channelId] : undefined;
+      const selectedInstanceTypes = storedSheet
+        ? getMatchingSignupSheetInstanceTypes(storedSheet, id)
+        : null;
+      const matchingSheet =
+        storedSheet && selectedInstanceTypes ? storedSheet : undefined;
+      const titleInstanceTypes = parseInstanceTypes(
+        snapshot.title,
+        instanceTypes,
+      );
+      const resolvedInstanceTypes = new Set(titleInstanceTypes);
+      for (const type of instanceTypes) {
+        if (selectedInstanceTypes?.includes(type.name)) {
+          resolvedInstanceTypes.add(type);
+        }
+      }
+      return [
+        {
+          id,
+          runTitle: snapshot.title,
+          amount,
+          channelId,
+          threadId: entry.threadId,
+          vendor: snapshot.vendor,
+          instanceEmojis: instanceTypes
+            .filter((type) => resolvedInstanceTypes.has(type))
+            .map((type) => type.emoji),
+          timestamp:
+            matchingSheet?.timestamp == null
+              ? null
+              : matchingSheet.timestamp * 1_000,
+        },
+      ];
+    } catch (error) {
+      logger.warn(`Could not read pending payout share for export ${id}:`, error);
+      return [];
     }
-    return [
-      {
-        id,
-        runTitle: snapshot.title,
-        amount,
-        channelId,
-        threadId: entry.threadId,
-        vendor: snapshot.vendor,
-        instanceEmojis: instanceTypes
-          .filter((type) => resolvedInstanceTypes.has(type))
-          .map((type) => type.emoji),
-        timestamp:
-          matchingSheet?.timestamp == null
-            ? null
-            : matchingSheet.timestamp * 1_000,
-      },
-    ];
   });
   return { pendingShares, personalAvailable: true };
 };

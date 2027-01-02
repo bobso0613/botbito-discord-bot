@@ -590,10 +590,16 @@ export const createWebApi = (options: WebApiOptions) => {
     const personalUnavailable =
       reads[0].status === "rejected" &&
       reads[0].reason instanceof PayoutIdentityUnavailableError;
-    if (!fulfilled && !personalUnavailable) {
-      throw new Error("All payout dashboard reads failed.", {
-        cause: reads[0].status === "rejected" ? reads[0].reason : undefined,
-      });
+    if (!fulfilled) {
+      const summaryFailure = reads
+        .slice(1)
+        .find((result) => result.status === "rejected");
+      if (personalUnavailable && summaryFailure?.status === "rejected") {
+        throw summaryFailure.reason;
+      }
+      throw reads[0].status === "rejected"
+        ? reads[0].reason
+        : new Error("All payout dashboard reads failed.");
     }
     const [personalDetailsResult, pendingResult, shareReadyResult, distributedResult] =
       reads;

@@ -181,7 +181,7 @@ describe("payout identity service", () => {
     expect(JSON.parse(files.get(path())!)).toEqual(store);
   });
 
-  it("does not promote an ignored or retained historical alias to current", async () => {
+  it("promotes freshly observed retained or ignored aliases to current", async () => {
     const store = {
       version: 1,
       users: {
@@ -196,6 +196,43 @@ describe("payout identity service", () => {
     files.set(path(), JSON.stringify(store));
 
     await updatePayoutIdentities("123", [
+      { userId: "user", discordTag: "old-name" },
+      { userId: "user", discordTag: "wrong-name" },
+    ]);
+
+    expect(await getPayoutIdentity("123", "user")).toEqual({
+      userId: "user",
+      currentTag: "wrong-name",
+      tags: ["wrong-name", "new-name", "old-name"],
+      available: true,
+    });
+    expect(JSON.parse(files.get(path())!)).toEqual({
+      version: 1,
+      users: {
+        user: {
+          userId: "user",
+          currentTag: "wrong-name",
+          aliases: ["new-name", "old-name"],
+        },
+      },
+    });
+  });
+
+  it("does not promote retained or ignored aliases during backfill", async () => {
+    const store = {
+      version: 1,
+      users: {
+        user: {
+          userId: "user",
+          currentTag: "new-name",
+          aliases: ["old-name"],
+          ignoredAliases: ["wrong-name"],
+        },
+      },
+    } satisfies PayoutIdentityStore;
+    files.set(path(), JSON.stringify(store));
+
+    await backfillPayoutIdentities("123", [
       { userId: "user", discordTag: "old-name" },
       { userId: "user", discordTag: "wrong-name" },
     ]);

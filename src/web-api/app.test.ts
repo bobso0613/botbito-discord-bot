@@ -734,7 +734,7 @@ describe("web API", () => {
       });
   });
 
-  it("keeps payout unavailable state when all supporting summary reads fail", async () => {
+  it("returns an error when identity and all supporting summary reads fail", async () => {
     const { app, dependencies } = setup();
     jest
       .mocked(dependencies.readPayoutDetails)
@@ -744,11 +744,9 @@ describe("web API", () => {
       .mockRejectedValue(new Error("Sheets unavailable"));
     const agent = await login(app);
 
-    const response = await agent
+    await agent
       .get("/api/guilds/guild-1/dashboard/payouts")
-      .expect(200);
-    expect(response.body.payout.personal).toBeNull();
-    expect(response.body.payout.totalPending).toBe(0);
+      .expect(500, { error: "INTERNAL_ERROR" });
   });
 
   it("does not replace a verified zero balance from an unverified summary tag", async () => {
