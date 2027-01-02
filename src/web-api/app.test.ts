@@ -10,6 +10,7 @@ import {
 } from "./app.js";
 import { createGuildRevalidator } from "./guild-revalidation.js";
 import type { DiscordOAuthClient } from "./oauth.js";
+import { PayoutIdentityUnavailableError } from "../services/payout-dashboard.service.js";
 
 const guildMembership = {
   id: "guild-1",
@@ -127,7 +128,9 @@ const setup = (membership = guildMembership) => {
       }),
     readPayoutPendingShares: jest
       .fn<WebApiDependencies["readPayoutPendingShares"]>()
-      .mockResolvedValue([
+      .mockResolvedValue({
+        personalAvailable: true,
+        pendingShares: [
         {
           id: "run",
           runTitle: "Run",
@@ -138,7 +141,8 @@ const setup = (membership = guildMembership) => {
           vendor: "Vendor",
           instanceEmojis: ["🪜"],
         },
-      ]),
+        ],
+      }),
     readDashboardTips: jest
       .fn<WebApiDependencies["readDashboardTips"]>()
       .mockResolvedValue({
@@ -451,7 +455,7 @@ describe("web API", () => {
     await agent.get("/api/guilds/guild-1/payout/details").expect(200);
     expect(dependencies.readPayoutDetails).toHaveBeenCalledWith(
       "guild-1",
-      "alice#0001",
+      "user-1",
     );
   });
 
@@ -505,6 +509,7 @@ describe("web API", () => {
       .get("/api/guilds/guild-1/dashboard/pending-shares")
       .expect(200);
     expect(pendingShares.body).toEqual({
+      personalAvailable: true,
       pendingShares: [
         {
           id: "run",
@@ -520,7 +525,7 @@ describe("web API", () => {
     });
     expect(dependencies.readPayoutPendingShares).toHaveBeenCalledWith(
       "guild-1",
-      "alice#0001",
+      "user-1",
     );
   });
 
@@ -635,7 +640,7 @@ describe("web API", () => {
       });
   });
 
-  it("falls back to payout summaries when the personal detail read fails", async () => {
+  it("does not infer personal payouts from public summaries when the verified read fails", async () => {
     const { app, dependencies } = setup();
     jest
       .mocked(dependencies.readPayoutDetails)
@@ -646,17 +651,105 @@ describe("web API", () => {
       .get("/api/guilds/guild-1/dashboard/payouts")
       .expect(200)
       .expect((response) => {
-        expect(response.body.payout.personal).toEqual({
-          displayName: "alice",
-          discordTag: "alice",
-          pending: 2,
-          shareReady: 2,
-          distributed: 2,
-        });
+        expect(response.body.payout.personal).toBeNull();
       });
   });
 
-  it("uses matching summary balances when a legacy tag detail lookup returns zero", async () => {
+  it("returns unavailable personal dashboard states while keeping guild stats", async () => {
+    const { app, dependencies } = setup();
+    jest
+      .mocked(dependencies.readPayoutDetails)
+      .mockRejectedValue(new PayoutIdentityUnavailableError());
+    jest.mocked(dependencies.readPayoutStats!).mockResolvedValue({
+      personal: null,
+      guild: {
+        amount: "overall",
+        categories: [
+          { name: "Test", emoji: "", amount: 2, joinedRuns: 1, totalRuns: 1 },
+        ],
+        overall: { amount: 2, joinedRuns: 1, totalRuns: 1 },
+      },
+    });
+    jest.mocked(dependencies.readPayoutPendingShares).mockResolvedValue({
+      personalAvailable: false,
+      pendingShares: [],
+    });
+    const agent = await login(app);
+
+    const payouts = await agent
+      .get("/api/guilds/guild-1/dashboard/payouts")
+      .expect(200);
+    expect(payouts.body.payout.personal).toBeNull();
+    const stats = await agent
+      .get("/api/guilds/guild-1/dashboard/stats")
+      .expect(200);
+    expect(stats.body).toEqual({
+      stats: {
+        personal: null,
+        guild: [
+          { name: "Test", emoji: "", amount: 2, joinedRuns: 1, totalRuns: 1 },
+        ],
+      },
+    });
+    await agent
+      .get("/api/guilds/guild-1/dashboard/pending-shares")
+      .expect(200, { personalAvailable: false, pendingShares: [] });
+    const aggregate = await agent
+      .get("/api/guilds/guild-1/dashboard")
+      .expect(200);
+    expect(aggregate.body.payout.personal).toBeNull();
+    expect(aggregate.body.stats.personal).toBeNull();
+  });
+
+  it("returns internal errors for unexpected stats and pending-share failures", async () => {
+    const { app, dependencies } = setup();
+    jest
+      .mocked(dependencies.readPayoutStats!)
+      .mockRejectedValue(new Error("Stats read failed"));
+    jest
+      .mocked(dependencies.readPayoutPendingShares)
+      .mockRejectedValue(new Error("Pending share read failed"));
+    const agent = await login(app);
+
+    await agent
+      .get("/api/guilds/guild-1/dashboard/stats")
+      .expect(500, { error: "INTERNAL_ERROR" });
+    await agent
+      .get("/api/guilds/guild-1/dashboard/pending-shares")
+      .expect(500, { error: "INTERNAL_ERROR" });
+  });
+
+  it("returns a structured error for direct unmapped payout details", async () => {
+    const { app, dependencies } = setup();
+    jest
+      .mocked(dependencies.readPayoutDetails)
+      .mockRejectedValue(new PayoutIdentityUnavailableError());
+    const agent = await login(app);
+
+    await agent
+      .get("/api/guilds/guild-1/payout/details")
+      .expect(409, {
+        error: "PAYOUT_IDENTITY_UNAVAILABLE",
+        personalAvailable: false,
+      });
+  });
+
+  it("returns an error when identity and all supporting summary reads fail", async () => {
+    const { app, dependencies } = setup();
+    jest
+      .mocked(dependencies.readPayoutDetails)
+      .mockRejectedValue(new PayoutIdentityUnavailableError());
+    jest
+      .mocked(dependencies.readPayoutSummary)
+      .mockRejectedValue(new Error("Sheets unavailable"));
+    const agent = await login(app);
+
+    await agent
+      .get("/api/guilds/guild-1/dashboard/payouts")
+      .expect(500, { error: "INTERNAL_ERROR" });
+  });
+
+  it("does not replace a verified zero balance from an unverified summary tag", async () => {
     const { app, dependencies } = setup();
     jest.mocked(dependencies.readPayoutDetails).mockResolvedValue({
       pending: 0,
@@ -671,11 +764,11 @@ describe("web API", () => {
       .expect(200)
       .expect((response) => {
         expect(response.body.payout.personal).toEqual({
-          displayName: "alice",
-          discordTag: "alice",
-          pending: 2,
-          shareReady: 2,
-          distributed: 2,
+          displayName: "Alice",
+          discordTag: "alice#0001",
+          pending: 0,
+          shareReady: 0,
+          distributed: 0,
         });
       });
   });
@@ -724,8 +817,9 @@ describe("web API", () => {
         overall: { amount: 6.99, joinedRuns: 1, totalRuns: 1 },
       },
     });
-    jest.mocked(dependencies.readPayoutPendingShares).mockResolvedValue([
-      {
+    jest.mocked(dependencies.readPayoutPendingShares).mockResolvedValue({
+      personalAvailable: true,
+      pendingShares: [{
         id: "run",
         runTitle: "Run",
         amount: 7.99,
@@ -734,8 +828,8 @@ describe("web API", () => {
         timestamp: null,
         vendor: "Vendor",
         instanceEmojis: ["🪜"],
-      },
-    ]);
+      }],
+    });
     const agent = await login(app);
 
     const details = await agent

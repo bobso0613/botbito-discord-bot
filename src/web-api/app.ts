@@ -15,7 +15,10 @@ import type {
   PayoutDetails,
   PayoutSummary,
 } from "../types/payout.js";
-import type { DashboardPendingShare } from "../services/payout-dashboard.service.js";
+import type {
+  DashboardPendingSharesResult,
+} from "../services/payout-dashboard.service.js";
+import { PayoutIdentityUnavailableError } from "../services/payout-dashboard.service.js";
 import type { DashboardTipsResponse } from "../services/tip-dashboard.service.js";
 import type { ExportHistory } from "../types/signup-export.js";
 import type { SignupSheet } from "../types/signup-sheet.js";
@@ -66,7 +69,7 @@ export interface WebApiDependencies {
   readSignupExports(guildId: string): Promise<ExportHistory>;
   readPayoutDetails(
     guildId: string,
-    discordTag: string,
+    userId: string,
   ): Promise<PayoutDetails>;
   readPayoutSummary(
     guildId: string,
@@ -74,12 +77,12 @@ export interface WebApiDependencies {
   ): Promise<PayoutSummary>;
   readPayoutStats?(
     guildId: string,
-    discordTag: string,
-  ): Promise<{ personal: PayoutStats; guild: PayoutStats }>;
+    userId: string,
+  ): Promise<{ personal: PayoutStats | null; guild: PayoutStats }>;
   readPayoutPendingShares(
     guildId: string,
-    discordTag: string,
-  ): Promise<DashboardPendingShare[]>;
+    userId: string,
+  ): Promise<DashboardPendingSharesResult>;
   readDashboardTips(
     guildId: string,
     userId: string,
@@ -174,7 +177,7 @@ export const createWebApi = (options: WebApiOptions) => {
     string,
     {
       expiresAt: number;
-      value: Promise<{ personal: PayoutStats; guild: PayoutStats }>;
+      value: Promise<{ personal: PayoutStats | null; guild: PayoutStats }>;
     }
   >();
   const revalidateGuilds = createGuildRevalidator(
@@ -231,12 +234,12 @@ export const createWebApi = (options: WebApiOptions) => {
     );
   const readPayoutStats = (
     guildId: string,
-    discordTag: string,
-  ): Promise<{ personal: PayoutStats; guild: PayoutStats } | null> => {
+    userId: string,
+  ): Promise<{ personal: PayoutStats | null; guild: PayoutStats } | null> => {
     if (!options.dependencies.readPayoutStats) return Promise.resolve(null);
     return cacheReader(
-      () => options.dependencies.readPayoutStats!(guildId, discordTag),
-      `${guildId}:${discordTag.toLowerCase()}`,
+      () => options.dependencies.readPayoutStats!(guildId, userId),
+      `${guildId}:${userId}`,
       statsCache,
     );
   };
@@ -577,14 +580,23 @@ export const createWebApi = (options: WebApiOptions) => {
     const reads = await Promise.allSettled([
       options.dependencies.readPayoutDetails(
         guildId,
-        user.tag ?? user.username,
+        user.id,
       ),
       readPayoutSummary(guildId, "pending"),
       readPayoutSummary(guildId, "shareReady"),
       readPayoutSummary(guildId, "distributed"),
     ] as const);
     const fulfilled = reads.some((result) => result.status === "fulfilled");
+    const personalUnavailable =
+      reads[0].status === "rejected" &&
+      reads[0].reason instanceof PayoutIdentityUnavailableError;
     if (!fulfilled) {
+      const summaryFailure = reads
+        .slice(1)
+        .find((result) => result.status === "rejected");
+      if (personalUnavailable && summaryFailure?.status === "rejected") {
+        throw summaryFailure.reason;
+      }
       throw reads[0].status === "rejected"
         ? reads[0].reason
         : new Error("All payout dashboard reads failed.");
@@ -600,10 +612,14 @@ export const createWebApi = (options: WebApiOptions) => {
       return emptyPayoutSummary(amount);
     };
     if (personalDetailsResult.status === "rejected") {
-      logger.warn(
-        "Could not load personal dashboard payout details:",
-        personalDetailsResult.reason,
-      );
+      if (
+        !(personalDetailsResult.reason instanceof PayoutIdentityUnavailableError)
+      ) {
+        logger.warn(
+          "Could not load personal dashboard payout details:",
+          personalDetailsResult.reason,
+        );
+      }
     }
     return toDashboardPayouts(
       user,
@@ -644,7 +660,7 @@ export const createWebApi = (options: WebApiOptions) => {
     const user = (request as AuthenticatedRequest).session.user;
     const stats =
       payoutGuildIds.has(guildId) && options.dependencies.readPayoutStats
-        ? await readPayoutStats(guildId, user.tag ?? user.username)
+        ? await readPayoutStats(guildId, user.id)
         : null;
     return toDashboardStats(stats);
   };
@@ -717,13 +733,14 @@ export const createWebApi = (options: WebApiOptions) => {
       const guildId = request.params.guildId as string;
       if (!requirePayoutGuild(response, guildId)) return;
       const user = (request as AuthenticatedRequest).session.user;
+      const result =
+        await options.dependencies.readPayoutPendingShares(guildId, user.id);
       response.json({
-        pendingShares: (
-          await options.dependencies.readPayoutPendingShares(
-            guildId,
-            user.tag ?? user.username,
-          )
-        ).map((share) => ({ ...share, amount: Math.trunc(share.amount) })),
+        personalAvailable: result.personalAvailable,
+        pendingShares: result.pendingShares.map((share) => ({
+          ...share,
+          amount: Math.trunc(share.amount),
+        })),
       });
     }),
   );
@@ -985,7 +1002,7 @@ export const createWebApi = (options: WebApiOptions) => {
         toPayoutDetailsDto(
           await options.dependencies.readPayoutDetails(
             guildId,
-            user.tag ?? user.username,
+            user.id,
           ),
         ),
       );
@@ -1021,6 +1038,13 @@ export const createWebApi = (options: WebApiOptions) => {
         logger.warn("Web dashboard bot request rejected:", error);
         response.status(error.status).json({
           error: error.code,
+        });
+        return;
+      }
+      if (error instanceof PayoutIdentityUnavailableError) {
+        response.status(409).json({
+          error: "PAYOUT_IDENTITY_UNAVAILABLE",
+          personalAvailable: false,
         });
         return;
       }

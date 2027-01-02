@@ -20,6 +20,58 @@ Replies are public by default, allow pings only for the sender and recipient, an
 
 Ledgers are created automatically at `private/tip-ledgers/<guildId>.json`. Entries store the interaction ID, guild ID, sender and recipient IDs, Discord tags, usernames, global names, guild display names, raw numeric amount, Discord relative timestamp tip date and status. Timestamps use absolute Unix seconds (UTC) in `<t:seconds:R>` syntax. Existing UTC ISO dates remain supported for filtering, sorting and display; private ledger files are not rewritten solely to migrate dates. Atomic file replacement prevents partially written JSON. Pending intent is saved before Sheets writes; duplicate interaction IDs cannot transfer again. Rejected attempts stay in the audit trail but are not shown. Pending and uncertain entries block new tips in the guild, including after restart.
 
+Payout participant identities are stored separately at
+`private/payout-identities/<guildId>.json`. The file maps each immutable Discord
+user ID to a current payout tag and retained historical aliases. Successful
+export syncs record every participant, and tip attempts record both the sender
+and recipient before the financial transfer. Dashboard reads build a read-only
+in-memory backfill from saved export rosters and tip ledgers when those records
+contain verified user IDs. Only the bot process writes the identity file, so a
+web read cannot overwrite an export or tip mapping.
+
+An identity is unavailable if any of its current or historical tags conflicts
+with another user ID. Dashboard personal payout totals, statistics, and pending
+shares are shown as unavailable until the conflict or missing mapping is
+repaired. Guild statistics remain available independently. A genuine verified
+zero still remains zero.
+
+Legacy or manually maintained payout rows may lack a saved ID/tag mapping.
+Administrators can backfill those users by adding or repairing the guild's
+private identity file. It uses:
+
+```json
+{
+  "version": 1,
+  "users": {
+    "123456789012345678": {
+      "userId": "123456789012345678",
+      "currentTag": "username",
+      "aliases": ["previous-username"],
+      "ignoredAliases": ["incorrect-legacy-name"]
+    }
+  }
+}
+```
+
+Back up the file first, stop the bot/web API while editing, and verify that the
+record's Discord ID really owns the sheet tag. Do not assign the same tag or
+alias to multiple IDs. Put an incorrect historical alias in `ignoredAliases`
+when repairing a conflict so later read-only backfills do not restore it. A
+fresh tip or export synchronization that freshly fetches the member from
+Discord can establish a retained or ignored tag as current again when the
+member genuinely changes back to that username. Vendor edits, pending-export
+retries, and column recoveries that reuse saved export members remain
+historical backfills and cannot move `currentTag`.
+
+If an administrator confirms that an ignored tag is now the member's genuine
+current username, remove it from `ignoredAliases`. A fresh tip or export will
+then move it to `currentTag`; to repair the mapping immediately, set it as
+`currentTag`, move the former current tag into `aliases`, and remove it from
+`ignoredAliases`. Keep the tag in only one user's mapping. Missing, malformed,
+or conflicting mappings make the affected guild's personal data unavailable;
+malformed identity JSON fails closed for every member in that guild. They are
+never treated as zero.
+
 For an uncertain result, do not repeat the command. An administrator must inspect the ledger entry, the sheet's `botbito-tip-id` marker and both users' balances, remove any marked temporary column before Unclaimed if still present, and wait for any in-flight write to settle. Reconcile manually: mark the ledger entry confirmed only if the transfer is verified, or rejected only if verified unapplied or fully reversed. Back up the ledger before editing. Then restart the bot to clear the shared payout write block. A confirmed transfer with a failed final ledger save remains pending/uncertain and needs the same reconciliation; no automatic resend or rollback is attempted. Run only one bot writer and avoid manual sheet changes during transfers.
 
 ### Balances and Releases
@@ -39,6 +91,15 @@ Payout data is read from the `Combined` sheet over the `A:ZZ` range.
 - Column A contains Discord tags, such as `@username`.
 
 For `/payout`, the bot finds the invoking user's Discord tag in column A, selects the status columns belonging to the server where the command was run, and displays those three values and any currently vending threads. The optional `user` selects another member and always produces a public reply; `sendprivately` applies only when looking up yourself. Empty cells and legacy nonnumeric placeholders retain their zero behavior, but `Loading...` and Sheets error values produce the mention-safe reply "Payout totals are unavailable right now. Please try again shortly." instead of silently appearing as zero. `/payoutsummary` uses the same reply rather than omitting a member's balance. These replies retain the deferred response's public/private visibility. Summary rows without a Discord tag are skipped before parsing, so errors on untagged spacer or totals rows do not prevent player summaries.
+
+Web dashboard payout lookups use the private identity mapping instead of
+trusting a current username supplied by the browser. All safe current and
+historical tags for the authenticated user are normalized and read from one
+Combined snapshot. Statistics likewise read one worksheet snapshot for both
+personal and guild results, counting every run at most once even when a user
+has multiple historical tags. Pending shares use the mapped historical tag
+saved for that exact export, so a sheet rename migration does not discard an
+older run's pending share.
 
 For partial releases from yellow runs, the worksheet's Distributed calculation must subtract the participant's Unclaimed balance from the green run total, and Combined must reflect that calculation. For example, the supplied worksheet uses `sumByColor(..., "#00ff00")-AE33`, with `AE33` as Unclaimed. This subtraction also handles negative remainders. Verify these formulas in each configured worksheet and its Combined mapping before using releases; the bot verifies evaluated balances after writing but does not validate the live formulas beforehand.
 

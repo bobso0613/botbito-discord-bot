@@ -6,6 +6,8 @@ import type { TipBalances, TipRecord, TipUser } from "../types/tip.js";
 import { resolveProjectPath } from "../utils/project-root.js";
 import { formatTipTimestamp, getTipDateMilliseconds } from "../utils/tip.js";
 import { transferPayoutTip } from "./payout-sheet-export.service.js";
+import { updatePayoutIdentities } from "./payout-identity.service.js";
+import { logger } from "../utils/logger.js";
 
 export type { TipRecord, TipStatus, TipUser } from "../types/tip.js";
 export { tipFilterChoices } from "../constants/tip.js";
@@ -98,6 +100,16 @@ export const giveTip = async (
   amount: number,
 ): Promise<TipBalances> => {
   if (fromUser.id === toUser.id) throw new Error("You cannot tip yourself.");
+  const recordIdentities = async (): Promise<void> => {
+    try {
+      await updatePayoutIdentities(guildId, [
+        { userId: fromUser.id, discordTag: fromUser.discordTag },
+        { userId: toUser.id, discordTag: toUser.discordTag },
+      ]);
+    } catch (error) {
+      logger.warn("Could not record payout identities:", error);
+    }
+  };
   let records: TipRecord[] = [];
   const entry: TipRecord = {
     id,
@@ -135,6 +147,7 @@ export const giveTip = async (
       }
       entry.status = status;
       await writeTipLedger(guildId, records);
+      if (status === "pending") await recordIdentities();
     },
     {
       userId: toUser.id,

@@ -11,8 +11,6 @@ import type { PayoutStats } from "../types/stats.js";
 import { getSignupSheetRevision } from "../utils/signup-sheet-revision.js";
 import type { DashboardGuildMembership, DashboardUser } from "./types.js";
 
-const payoutIdentity = (value: string): string =>
-  value.replace(/^@/, "").split("#", 1)[0]!.toLowerCase();
 const truncateAmount = (amount: number): number => Math.trunc(amount);
 
 /** Normalizes a direct payout-details response to whole zeny. */
@@ -103,18 +101,8 @@ export const toDashboardPayouts = (
   const members = [...memberByTag.values()].sort((left, right) =>
     left.displayName.localeCompare(right.displayName),
   );
-  const userTag = payoutIdentity(user.tag ?? user.username);
-  const summaryPersonal =
-    members.find(
-      (member) => payoutIdentity(member.discordTag) === userTag,
-    ) ?? null;
-  const detailsHaveBalance =
-    personalDetails !== undefined &&
-    (personalDetails.pending !== 0 ||
-      personalDetails.shareReady !== 0 ||
-      personalDetails.distributed !== 0);
   const personal =
-    detailsHaveBalance || (personalDetails !== undefined && summaryPersonal === null)
+    personalDetails !== undefined
       ? {
           displayName: user.globalName ?? user.username,
           discordTag: user.tag ?? user.username,
@@ -122,7 +110,7 @@ export const toDashboardPayouts = (
           shareReady: truncateAmount(personalDetails.shareReady),
           distributed: truncateAmount(personalDetails.distributed),
         }
-      : summaryPersonal;
+      : null;
   return {
     payout: {
       currency: "z" as const,
@@ -194,13 +182,15 @@ export const toDashboardExports = (exports: ExportHistory) => ({
 
 /** Maps payout statistics to dashboard statistic cards. */
 export const toDashboardStats = (
-  stats: { personal: PayoutStats; guild: PayoutStats } | null,
+  stats: { personal: PayoutStats | null; guild: PayoutStats } | null,
 ) => ({
   stats: {
-    personal: (stats?.personal.categories ?? []).map((category) => ({
-      ...category,
-      amount: truncateAmount(category.amount),
-    })),
+    personal: stats?.personal
+      ? stats.personal.categories.map((category) => ({
+          ...category,
+          amount: truncateAmount(category.amount),
+        }))
+      : null,
     guild: (stats?.guild.categories ?? []).map((category) => ({
       ...category,
       amount: truncateAmount(category.amount),

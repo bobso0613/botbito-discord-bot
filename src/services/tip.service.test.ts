@@ -43,6 +43,11 @@ jest.unstable_mockModule("./payout-sheet-export.service.js", () => ({
   transferPayoutTip,
   getTipClaimableBalance: jest.fn(),
 }));
+const updatePayoutIdentities =
+  jest.fn<typeof import("./payout-identity.service.js").updatePayoutIdentities>();
+jest.unstable_mockModule("./payout-identity.service.js", () => ({
+  updatePayoutIdentities,
+}));
 const { giveTip, readTipLedger, selectTips } = await import("./tip.service.js");
 const user = (id: string): TipUser => ({
   id,
@@ -78,6 +83,10 @@ describe("tip ledger", () => {
       displayName: "2",
       discordTag: "2",
     });
+    expect(updatePayoutIdentities).toHaveBeenCalledWith("123", [
+      { userId: "1", discordTag: "1" },
+      { userId: "2", discordTag: "2" },
+    ]);
     expect(await readTipLedger("123")).toEqual([
       expect.objectContaining({
         id: "tip1",
@@ -108,6 +117,15 @@ describe("tip ledger", () => {
       giveTip("123", "tip1", user("1"), user("2"), 100),
     ).rejects.toThrow("disk full");
     expect(rename).not.toHaveBeenCalled();
+  });
+  test("continues a tip when the best-effort identity update fails", async () => {
+    updatePayoutIdentities.mockRejectedValueOnce(new Error("identity disk"));
+
+    await expect(
+      giveTip("123", "tip1", user("1"), user("2"), 100),
+    ).resolves.toEqual({ fromUser: 500, toUser: 600 });
+    expect((await readTipLedger("123"))[0]!.status).toBe("confirmed");
+    expect(updatePayoutIdentities).toHaveBeenCalledTimes(1);
   });
   test("keeps rejected attempts out of history without blocking new tips", async () => {
     outcome = "rejected";

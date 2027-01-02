@@ -19,7 +19,10 @@ import {
 } from "../templates/cooldowns.template.js";
 import type { Command } from "../types/command.js";
 import type { GuildSchedule } from "../types/guild-schedule.js";
-import { countCooldowns } from "../utils/cooldowns.js";
+import {
+  countCooldowns,
+  mergeGuildCooldownCounts,
+} from "../utils/cooldowns.js";
 import type { InstanceType } from "../constants/cooldowns.js";
 import {
   getScheduleWeekTitle,
@@ -37,78 +40,7 @@ type GuildCooldownSchedules = {
   multiplierInstanceTypes: readonly string[];
 };
 
-type CooldownCount = { type: InstanceType | null; count: number };
-type GuildCooldownCounts = {
-  instanceTypes: readonly InstanceType[];
-  counts: Map<string, CooldownCount>;
-};
-
-/** Transitive exact-alias merges across guilds; similar names stay separate. */
-export const mergeGuildCooldownCounts = (
-  guildCounts: readonly GuildCooldownCounts[],
-): Map<string, CooldownCount> => {
-  const entries = guildCounts.flatMap(({ instanceTypes, counts }, guildIndex) =>
-    instanceTypes
-      .filter((type) => type.name !== "Others")
-      .flatMap((type) => {
-        const count = counts.get(type.name);
-        return count ? [{ type, count: count.count, guildIndex }] : [];
-      }),
-  );
-  const parents = entries.map((_, index) => index);
-  const find = (index: number): number => {
-    if (parents[index] !== index) parents[index] = find(parents[index]!);
-    return parents[index]!;
-  };
-  const aliases = entries.map(
-    ({ type }) =>
-      new Set(
-        [type.name, ...type.keywords].map((alias) =>
-          alias.trim().toLowerCase(),
-        ),
-      ),
-  );
-  for (let first = 0; first < entries.length; first++) {
-    for (let second = first + 1; second < entries.length; second++) {
-      if (entries[first]!.guildIndex === entries[second]!.guildIndex) continue;
-      if (![...aliases[first]!].some((alias) => aliases[second]!.has(alias)))
-        continue;
-      parents[find(second)] = find(first);
-    }
-  }
-
-  const groups = new Map<number, typeof entries>();
-  entries.forEach((entry, index) => {
-    const root = find(index);
-    groups.set(root, [...(groups.get(root) ?? []), entry]);
-  });
-
-  const merged = new Map<string, CooldownCount>();
-  for (const group of groups.values()) {
-    const type = group[0]!.type;
-    merged.set(type.name, {
-      type: {
-        ...type,
-        maxAttempts: Math.max(
-          ...group.map(({ type: item }) => item.maxAttempts),
-        ),
-      },
-      count: group.reduce((total, entry) => total + entry.count, 0),
-    });
-  }
-
-  const otherCounts = guildCounts.flatMap(({ counts }) => {
-    const other = counts.get("Others");
-    return other ? [other] : [];
-  });
-  if (otherCounts.length) {
-    merged.set("Others", {
-      type: otherCounts[0]!.type,
-      count: otherCounts.reduce((total, entry) => total + entry.count, 0),
-    });
-  }
-  return merged;
-};
+export { mergeGuildCooldownCounts } from "../utils/cooldowns.js";
 
 /** Gets active signed-up and reserve schedules for the current schedule week. */
 const getAccessibleGuildSchedules = async (

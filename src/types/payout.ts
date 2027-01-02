@@ -7,7 +7,9 @@ export interface PayoutDetails {
 
 export interface PayoutLookup {
   guildId: string;
-  discordTag: string;
+  discordTag?: string;
+  /** Verified Discord tags representing the same immutable user ID. */
+  discordTags?: readonly string[];
 }
 
 export interface ShareReadyPayout {

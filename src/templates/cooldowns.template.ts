@@ -6,6 +6,7 @@ import { getEmbedFooter } from "../utils/payout-embed.js";
 /**
  * Formats a single cooldown entry with instance type emoji, name, and attempt counts.
  * Omits the attempt limit for any type with maxAttempts set to zero.
+ * Strikes exhausted finite limits without changing the embed's color.
  * A null type is displayed as Others with its default emoji.
  */
 export const formatCooldownEntry = (
@@ -20,7 +21,8 @@ export const formatCooldownEntry = (
     return `${instanceType.emoji} ${instanceType.name} - **${count}**`;
   }
 
-  return `${instanceType.emoji} ${instanceType.name} - **${count}** out of **${instanceType.maxAttempts}**`;
+  const entry = `${instanceType.emoji} ${instanceType.name} - **${count}** out of **${instanceType.maxAttempts}**`;
+  return count >= instanceType.maxAttempts ? `~~${entry}~~` : entry;
 };
 
 /** Builds the cooldowns embed for the command response. */
