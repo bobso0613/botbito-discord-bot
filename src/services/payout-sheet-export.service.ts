@@ -56,6 +56,10 @@ import {
 import { getExportRosterUserIds } from "../utils/signup-export-roster.js";
 import { logger } from "../utils/logger.js";
 import {
+  backfillPayoutIdentities,
+  updatePayoutIdentities,
+} from "./payout-identity.service.js";
+import {
   readPayoutSpreadsheet,
   writePayoutSpreadsheet,
 } from "./google-sheets.service.js";
@@ -937,6 +941,22 @@ const persistHistory = async (save: () => Promise<void>): Promise<void> => {
   }
 };
 
+const recordPayoutIdentities = async (
+  guildId: string,
+  members: readonly PayoutSheetMember[] | undefined,
+  backfill = false,
+): Promise<void> => {
+  if (!members?.length) return;
+  try {
+    const record = backfill
+      ? backfillPayoutIdentities
+      : updatePayoutIdentities;
+    await record(guildId, members);
+  } catch (error) {
+    logger.warn("Could not record payout identities:", error);
+  }
+};
+
 const applyExportEdit = (
   entry: SignupExportHistoryEntry,
   edit: PayoutSheetEdit,
@@ -1468,7 +1488,9 @@ const synchronizeEntry = async (
     throw new Error(
       "Discord roster delivery was incomplete; repair the roster before syncing",
     );
-  if (snapshot.status === "synced" && !recovery?.column)
+  if (snapshot.status === "synced" && !recovery?.column) {
+    const savedMembers = snapshot.members ?? snapshot.syncedMembers;
+    await recordPayoutIdentities(guild.id, savedMembers, true);
     return updatePayoutSheetStarter(
       guild,
       worksheet,
@@ -1476,6 +1498,7 @@ const synchronizeEntry = async (
       save,
       "Google Sheets is already synchronized.",
     );
+  }
   if (!snapshot.members && (snapshot.mode !== "vendor" || recovery?.column)) {
     snapshot.members = await Promise.all(
       snapshot.userIds.map(async (userId) => {
@@ -1510,6 +1533,7 @@ const synchronizeEntry = async (
   snapshot.previousPendingRoster = undefined;
   snapshot.pendingRosters = undefined;
   await persist();
+  await recordPayoutIdentities(guild.id, snapshot.members);
   return updatePayoutSheetStarter(
     guild,
     worksheet,

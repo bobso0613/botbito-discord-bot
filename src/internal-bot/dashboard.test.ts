@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import type { Client, GuildMember } from "discord.js";
+import type { DiscordSettings } from "../types/discord-settings.js";
 import type { GuildSchedule } from "../types/guild-schedule.js";
 import type { SignupSheet } from "../types/signup-sheet.js";
 
@@ -24,11 +25,21 @@ const source = {
   excludedChannelIds: ["excluded", "restricted"],
   roleRestrictedChannels: { restricted: "role" },
 };
+const guildScheduleSourceByGuild: Record<
+  string,
+  DiscordSettings["guildScheduleSourceByGuild"][string]
+> = {
+  guild: source,
+};
+const cooldownInstanceTypesByGuild: Record<string, typeof instanceTypes> = {
+  guild: instanceTypes,
+};
+const multiplierInstanceTypesByGuild: Record<string, string[]> = { guild: [] };
 jest.unstable_mockModule("../config/discord-settings.js", () => ({
   DISCORD_SETTINGS: {
-    guildScheduleSourceByGuild: { guild: source },
-    cooldownInstanceTypesByGuild: { guild: instanceTypes },
-    multiplierInstanceTypesByGuild: { guild: [] },
+    guildScheduleSourceByGuild,
+    cooldownInstanceTypesByGuild,
+    multiplierInstanceTypesByGuild,
   },
 }));
 
@@ -159,6 +170,78 @@ describe("getBotDashboardScheduleSection", () => {
     );
   });
 
+  it("maps missing schedule metadata to safe dashboard defaults", async () => {
+    getActiveGuildSchedules.mockResolvedValueOnce([
+      schedule({
+        timestamp: "not-a-timestamp",
+        channelId: undefined,
+        channelName: undefined as unknown as string,
+        instanceTypes: undefined,
+      }),
+    ]);
+
+    const result = await getBotDashboardScheduleSection(
+      client,
+      "guild",
+      "user",
+      "available-runs",
+    );
+
+    expect(result.availableRuns).toEqual([
+      {
+        id: ":0",
+        channelId: "",
+        channelName: null,
+        title: "Endless Tower",
+        organizerName: null,
+        timestamp: 0,
+        instanceType: null,
+        role: null,
+        characterName: null,
+        isTbc: false,
+      },
+    ]);
+  });
+
+  it("reads available runs from a text-channel-only source without exclusions", async () => {
+    const textOnlySource = {
+      categoryIds: [],
+      scheduleTextChannelIds: ["text-only"],
+    };
+    guildScheduleSourceByGuild["text-only-guild"] = textOnlySource;
+    const textOnlyClient = {
+      guilds: {
+        fetch: jest.fn(async () => ({
+          id: "text-only-guild",
+          name: "Text Only",
+          members: { fetch: jest.fn(async () => member) },
+        })),
+      },
+    } as unknown as Client;
+    getActiveGuildSchedules.mockResolvedValueOnce([]);
+
+    try {
+      await getBotDashboardScheduleSection(
+        textOnlyClient,
+        "text-only-guild",
+        "user",
+        "available-runs",
+      );
+
+      expect(getActiveGuildSchedules).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "text-only-guild" }),
+        member,
+        [],
+        [],
+        undefined,
+        undefined,
+        { includedChannelIds: ["text-only"] },
+      );
+    } finally {
+      delete guildScheduleSourceByGuild["text-only-guild"];
+    }
+  });
+
   it("maps signup details and includes non-zero Others cooldowns", async () => {
     const signupSheet: SignupSheet = {
       guildId: "guild",
@@ -229,6 +312,176 @@ describe("getBotDashboardScheduleSection", () => {
       expect.objectContaining({ name: "Endless Tower", attempts: 0 }),
       expect.objectContaining({ name: "Others", attempts: 1 }),
     ]);
+    expect(cooldowns.cooldowns?.disclaimer).toBe(
+      "Counts include all applicable Botbito servers you can access; in-game lockouts may differ.",
+    );
+  });
+
+  it("combines equivalent cooldown types across accessible guilds", async () => {
+    const aliasedTower = {
+      ...instanceTypes[0]!,
+      name: "Tower Challenge",
+      keywords: ["ET"],
+      maxAttempts: 4,
+      emoji: "TC",
+    };
+    guildScheduleSourceByGuild.second = source;
+    cooldownInstanceTypesByGuild.second = [aliasedTower];
+    multiplierInstanceTypesByGuild.second = [];
+    const secondMember = { id: "user" } as GuildMember;
+    const multiGuildClient = {
+      guilds: {
+        fetch: jest.fn(async (id: string) => ({
+          id,
+          name: id,
+          members: {
+            fetch: jest.fn(async () => (id === "guild" ? member : secondMember)),
+          },
+        })),
+      },
+    } as unknown as Client;
+    getActiveGuildSchedules
+      .mockResolvedValueOnce([schedule({ isSignedUp: true })])
+      .mockResolvedValueOnce([
+        {
+          ...schedule({ isReserve: true }),
+          title: "ET run",
+          instanceTypes: ["ET"],
+        },
+      ]);
+
+    try {
+      const result = await getBotDashboardScheduleSection(
+        multiGuildClient,
+        "guild",
+        "user",
+        "cooldowns",
+      );
+      expect(result.cooldowns?.instances).toEqual([
+        {
+          name: "Endless Tower",
+          emoji: "ET",
+          attempts: 2,
+          maximumAttempts: 4,
+          availableAt: expect.any(String),
+        },
+        {
+          name: "Others",
+          emoji: "Other",
+          attempts: 0,
+          maximumAttempts: 0,
+          availableAt: expect.any(String),
+        },
+      ]);
+    } finally {
+      delete guildScheduleSourceByGuild.second;
+      delete cooldownInstanceTypesByGuild.second;
+      delete multiplierInstanceTypesByGuild.second;
+    }
+  });
+
+  it("skips configured cooldown guilds the member cannot access", async () => {
+    guildScheduleSourceByGuild.second = source;
+    cooldownInstanceTypesByGuild.second = [
+      { ...instanceTypes[0]!, name: "Second Guild Type" },
+    ];
+    multiplierInstanceTypesByGuild.second = [];
+    const multiGuildClient = {
+      guilds: {
+        fetch: jest.fn(async (id: string) => ({
+          id,
+          name: id,
+          members: {
+            fetch: jest.fn(async () => {
+              if (id === "second") throw Object.assign(new Error("not found"), {
+                code: 10007,
+              });
+              return member;
+            }),
+          },
+        })),
+      },
+    } as unknown as Client;
+    getActiveGuildSchedules.mockResolvedValueOnce([
+      schedule({ isSignedUp: true }),
+    ]);
+
+    try {
+      const result = await getBotDashboardScheduleSection(
+        multiGuildClient,
+        "guild",
+        "user",
+        "cooldowns",
+      );
+      expect(result.cooldowns?.instances).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: "Endless Tower",
+            attempts: 1,
+          }),
+        ]),
+      );
+      expect(result.cooldowns?.instances).not.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "Second Guild Type" }),
+        ]),
+      );
+      expect(loggerWarn).not.toHaveBeenCalledWith(
+        expect.stringContaining("Skipping inaccessible guild"),
+      );
+    } finally {
+      delete guildScheduleSourceByGuild.second;
+      delete cooldownInstanceTypesByGuild.second;
+      delete multiplierInstanceTypesByGuild.second;
+    }
+  });
+
+  it("rethrows inaccessible errors from the requested cooldown guild", async () => {
+    getActiveGuildSchedules.mockRejectedValueOnce(
+      Object.assign(new Error("missing member"), { code: 10007 }),
+    );
+
+    await expect(
+      getBotDashboardScheduleSection(
+        client,
+        "guild",
+        "user",
+        "cooldowns",
+      ),
+    ).rejects.toMatchObject({ code: 10007 });
+  });
+
+  it("rethrows non-access errors from secondary cooldown guilds", async () => {
+    guildScheduleSourceByGuild.second = source;
+    cooldownInstanceTypesByGuild.second = instanceTypes;
+    multiplierInstanceTypesByGuild.second = [];
+    const multiGuildClient = {
+      guilds: {
+        fetch: jest.fn(async (id: string) => ({
+          id,
+          name: id,
+          members: { fetch: jest.fn(async () => member) },
+        })),
+      },
+    } as unknown as Client;
+    getActiveGuildSchedules
+      .mockResolvedValueOnce([schedule({ isSignedUp: true })])
+      .mockRejectedValueOnce(new Error("Sheets read failed"));
+
+    try {
+      await expect(
+        getBotDashboardScheduleSection(
+          multiGuildClient,
+          "guild",
+          "user",
+          "cooldowns",
+        ),
+      ).rejects.toThrow("Sheets read failed");
+    } finally {
+      delete guildScheduleSourceByGuild.second;
+      delete cooldownInstanceTypesByGuild.second;
+      delete multiplierInstanceTypesByGuild.second;
+    }
   });
 
   it("returns no schedules when the guild has no usable schedule source", async () => {

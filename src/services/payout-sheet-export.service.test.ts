@@ -49,6 +49,14 @@ jest.unstable_mockModule("./payout.service.js", () => ({
   getPayoutDetails,
   getVerifiedClaimablePayout,
 }));
+const updatePayoutIdentities =
+  jest.fn<typeof import("./payout-identity.service.js").updatePayoutIdentities>();
+const backfillPayoutIdentities =
+  jest.fn<typeof import("./payout-identity.service.js").backfillPayoutIdentities>();
+jest.unstable_mockModule("./payout-identity.service.js", () => ({
+  backfillPayoutIdentities,
+  updatePayoutIdentities,
+}));
 jest.unstable_mockModule("./google-sheets.service.js", () => ({
   readPayoutSpreadsheet,
   writePayoutSpreadsheet,
@@ -2617,6 +2625,10 @@ describe("payout Sheets synchronization", () => {
     expect(JSON.stringify(requests)).toContain("@alice#1234");
     expect(requests.some((request) => request.copyPaste)).toBe(false);
     expect(entry.sheetsSync?.syncedMembers?.[0]?.discordTag).toBe("alice#1234");
+    expect(updatePayoutIdentities).toHaveBeenCalledWith(
+      "499171225046876170",
+      [{ userId: "111", displayName: "Alice", discordTag: "alice#1234" }],
+    );
   });
 
   it("skips all Sheets work for an unmapped guild", async () => {
@@ -2868,10 +2880,62 @@ describe("payout Sheets synchronization", () => {
     expect(entry.sheetsSync?.status).toBe("synced");
     expect(entry.sheetsSync?.syncedParticipantCount).toBe(1);
     expect(entry.sheetsSync?.syncedMembers).toEqual(entry.sheetsSync?.members);
+    expect(updatePayoutIdentities).toHaveBeenCalledWith(
+      "499171225046876170",
+      [{ userId: "111", displayName: "Alice", discordTag: "alice" }],
+    );
     expect(await syncPayoutExport(guild() as never, "thread")).toContain(
       "already synchronized",
     );
+    expect(backfillPayoutIdentities).toHaveBeenCalledWith(
+      "499171225046876170",
+      [{ userId: "111", displayName: "Alice", discordTag: "alice" }],
+    );
     expect(writePayoutSpreadsheet).toHaveBeenCalledTimes(1);
+  });
+
+  it("persists a successful sync before a best-effort identity write", async () => {
+    const warning = jest.spyOn(logger, "warn").mockImplementation(() => {});
+    updatePayoutIdentities.mockRejectedValueOnce(
+      new Error("identity storage unavailable"),
+    );
+
+    const notice = await syncPayoutExport(guild() as never, "thread");
+
+    expect(notice).toContain("Google Sheets updated");
+    expect(entry.sheetsSync).toMatchObject({
+      status: "synced",
+      syncedParticipantCount: 1,
+      syncedMembers: [
+        { userId: "111", displayName: "Alice", discordTag: "alice" },
+      ],
+    });
+    expect(save.mock.invocationCallOrder[0]).toBeLessThan(
+      updatePayoutIdentities.mock.invocationCallOrder[0]!,
+    );
+    expect(warning).toHaveBeenCalledWith(
+      "Could not record payout identities:",
+      expect.any(Error),
+    );
+    warning.mockRestore();
+  });
+
+  it("does not fail an already-synchronized retry on identity backfill errors", async () => {
+    const warning = jest.spyOn(logger, "warn").mockImplementation(() => {});
+    entry.sheetsSync!.status = "synced";
+    entry.sheetsSync!.syncedMembers = entry.sheetsSync!.members;
+    backfillPayoutIdentities.mockRejectedValueOnce(
+      new Error("malformed identity file"),
+    );
+
+    await expect(
+      syncPayoutExport(guild() as never, "thread"),
+    ).resolves.toContain("already synchronized");
+    expect(warning).toHaveBeenCalledWith(
+      "Could not record payout identities:",
+      expect.any(Error),
+    );
+    warning.mockRestore();
   });
 
   it("edits the starter after Sheets succeeds and persists it without changing continuations", async () => {

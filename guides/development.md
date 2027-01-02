@@ -72,7 +72,7 @@ src/
 - (On hosting) `nohup /opt/cpanel/ea-nodejs22/bin/node index.js & disown`
 - (On hosting - web-api) `cd web-api` then `nohup /opt/cpanel/ea-nodejs22/bin/node index.js & disown`. Configure the required web API environment variables described below on the host.
 
-Ensure `.env`, `private/discord_settings.json`, `private/guild_schedule_settings.json`, the relevant `private/guild-settings/<guild-id>.json` files, and the Google service-account JSON are present before starting the bot. The web API resolves these files from the project root, so its `private/` directory must remain at that root rather than under `web-api/`.
+Ensure `.env`, `private/discord_settings.json`, `private/guild_schedule_settings.json`, the relevant `private/guild-settings/<guild-id>.json` files, verified `private/payout-identities/<guild-id>.json` mappings, and the Google service-account JSON are present before starting the bot. Missing payout-identity files are created by the bot after the next successful payout export sync or tip intent save. Dashboard history is backfilled only in memory; legacy/manual rows may require an administrator mapping as described in [Payouts and Sheets](payouts.md). The web API resolves these files from the project root, so its `private/` directory must remain at that root rather than under `web-api/`.
 
 The dashboard API requires `DISCORD_TOKEN`, `DISCORD_CLIENT_ID`,
 `DISCORD_CLIENT_SECRET`, `DISCORD_OAUTH_REDIRECT_URI`, `BOT_INTERNAL_API_TOKEN`,
@@ -106,6 +106,20 @@ independently fetchable sections are
 `GET /api/guilds/:guildId/dashboard/{summary,payouts,signups,exports,stats,settings}`;
 the `settings` section and aggregate return 404 `GUILD_SETTINGS_NOT_FOUND`
 when the guild has not been initialized.
+
+Payout and pending-share reads first resolve the authenticated Discord ID
+against the bot-owned identity mappings and saved payout history. The web
+process only computes a read-only history backfill; export/tip updates in the
+bot process are the only identity-file writers. Unmapped or conflicting
+identities are unavailable rather than zero; guild stats remain available, and
+the web frontend renders the unavailable state separately from a verified
+zero. Administrators can place incorrect aliases in `ignoredAliases` so
+historical backfills do not restore a repaired conflict. Personal payout
+aliases and guild totals are calculated from one read of each relevant Google
+Sheets snapshot. Cooldown counts span every configured schedule guild the
+member can access, while the explicitly requested guild remains authoritative:
+access or read failures there are not hidden by partial data from secondary
+guilds.
 
 ## Git Hooks 🪝
 
